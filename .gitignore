@@ -1,0 +1,3 @@
+# machine-specific data the prototype collects (app list, wallpaper, avatar) and its measurements
+prototype/.cache/
+__pycache__/
