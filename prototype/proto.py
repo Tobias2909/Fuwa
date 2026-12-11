@@ -113,6 +113,7 @@ if not BENCH:
                  f"worst frame   {max(iv) if iv else 0:5.1f} ms   late frames {late}",
                  f"physics       {phys:5.2f} ms per frame   (budget {BUDGET:.1f} ms)" if ticks else "physics       stopped (nothing moving)",
                  f"awake dots    {awake_max:5d}   of them pushing each other {near_max:4d}   (most at once, last second)",
+                 f"push radius   {root.property('pushRadius'):5.0f} px   (WAKE-UP only; mouse wheel or +/-)",
                  f"CPU, whole test app  {(cpu - state['cpu']) / (now - state['t']) * 100:5.1f} % of one core"]
         root.setProperty("hudText", "\n".join(lines))
         state["t"], state["cpu"] = now, cpu
@@ -163,23 +164,32 @@ def phase(name, dur, start=None, stop=None, moving=False):
     seq(0.0, end, *(fn for fn in [stop] if fn))
 
 
+RADIUS_ONLY = arg_after("--bench") == "radius"
 phase("closed (baseline)", 3.0)
 seq(0.0, lambda: extra.update(rss_before=rss_mb()))
 phase("first open (incl. layout)", 1.5, start=show_and_build)
 phase("open, nothing moving", 3.0)
-for m, label in ((0, "LIMITED"), (1, "WAKE-UP"), (2, "FULL")):
+if RADIUS_ONLY:
+    seq(0.3, lambda: root.setMode(1))
+    for r in (100, 200, 350, 500):
+        seq(0.0, lambda r=r: root.setProperty("pushRadius", r))
+        phase(f"WAKE-UP r={r}: dragging centre", 4.0, start=lambda: root.startFakeDrag("hub", 320, 220), stop=root.stopFakeDrag, moving=True)
+        phase(f"WAKE-UP r={r}: springing back", 2.0)
+        phase(f"WAKE-UP r={r}: dragging Settings", 4.0, start=lambda: root.startFakeDrag("cat:Settings", 260, 180), stop=root.stopFakeDrag, moving=True)
+        phase(f"WAKE-UP r={r}: springing back ", 2.0)
+for m, label in (() if RADIUS_ONLY else ((0, "LIMITED"), (1, "WAKE-UP"), (2, "FULL"))):
     seq(0.3, lambda m=m: root.setMode(m))
     phase(f"{label}: dragging centre", 5.0, start=lambda: root.startFakeDrag("hub", 320, 220), stop=root.stopFakeDrag, moving=True)
     phase(f"{label}: springing back", 2.5)
     phase(f"{label}: dragging Settings", 5.0, start=lambda: root.startFakeDrag("cat:Settings", 260, 180), stop=root.stopFakeDrag, moving=True)
     phase(f"{label}: springing back ", 2.5)
 seq(0.3, lambda: root.setMode(1))
-for cat, n in (("Settings", 77), ("Games", 17)):
+for cat, n in (() if RADIUS_ONLY else (("Settings", 77), ("Games", 17))):
     phase(f"open {cat}: animation", 1.5, start=lambda cat=cat: root.openByName(cat), moving=True)
     phase(f"open {cat}: dragging a dot", 5.0, start=lambda cat=cat: root.startFakeDrag(f"dot:{cat}:3", 150, 110), stop=root.stopFakeDrag, moving=True)
     phase(f"open {cat}: settling", 2.0)
     seq(1.0, lambda: root.closeCategory(True))
-phase("opening animation x3", 3.0, start=lambda: (root.openAnim(), QTimer.singleShot(1000, root.openAnim), QTimer.singleShot(2000, root.openAnim)), moving=True)
+if not RADIUS_ONLY: phase("opening animation x3", 3.0, start=lambda: (root.openAnim(), QTimer.singleShot(1000, root.openAnim), QTimer.singleShot(2000, root.openAnim)), moving=True)
 seq(0.5, lambda: extra.update(rss_after=rss_mb()))
 seq(0.0, lambda: (gq.terminate(), app.quit()))
 

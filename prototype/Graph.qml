@@ -18,7 +18,7 @@ Item {
     readonly property var modeNames: ["LIMITED", "WAKE-UP", "FULL"]
     readonly property var modeColors: ["#5fc9b4", "#e0b25a", "#f0646e"]
     readonly property var modeInfo: ["11 big nodes simulated, dots ride along",
-                                     "moving dots get a spring, only dots near your hand push each other",
+                                     "moving dots get a spring, dots near your hand push each other",
                                      "all nodes simulated, everyone pushes everyone"]
     property bool showHud: true
     property string hudText: ""
@@ -35,7 +35,8 @@ Item {
 
     readonly property real cx: width / 2
     readonly property real cy: height / 2 + 50
-    readonly property real wakeRadius: 350
+    property real pushRadius: 350          // WAKE-UP: dots this close to your hand react and push each other
+    property real ringFlash: 0             // >0 shows the radius ring for a moment after a change
 
     property var sim: null
     property bool hot: false
@@ -176,14 +177,14 @@ Item {
                         if (fast || c === d) { wake(p); continue; }
                         if (d) {
                             const dx = c.x + p.item.x - d.x, dy = c.y + p.item.y - d.y;
-                            if (dx * dx + dy * dy < wakeRadius * wakeRadius) wake(p);
+                            if (dx * dx + dy * dy < pushRadius * pushRadius) wake(p);
                         }
                     }
                 }
             }
             const A = s.awakeList, near = [];
             if (d && mode === 1)
-                for (const p of A) { const dx = p.x - d.x, dy = p.y - d.y; if (dx * dx + dy * dy < wakeRadius * wakeRadius) near.push(p); }
+                for (const p of A) { const dx = p.x - d.x, dy = p.y - d.y; if (dx * dx + dy * dy < pushRadius * pushRadius) near.push(p); }
             repel(near.length ? near.concat(s.big) : s.big, K, 62500);
             nearNow = near.length;
             bigForces(); slotSprings(A);
@@ -195,7 +196,7 @@ Item {
                 const ex = p.cat.x + p.sx - p.x, ey = p.cat.y + p.sy - p.y;
                 const c = p.cat, catSlow = Math.abs(c.vx) + Math.abs(c.vy) < 0.2;
                 let near = false;
-                if (d && mode === 1) { const dx = p.x - d.x, dy = p.y - d.y; near = dx * dx + dy * dy < wakeRadius * wakeRadius; }
+                if (d && mode === 1) { const dx = p.x - d.x, dy = p.y - d.y; near = dx * dx + dy * dy < pushRadius * pushRadius; }
                 if (p !== d && !near && catSlow && ex * ex + ey * ey < 0.4 && Math.abs(p.vx) + Math.abs(p.vy) < 0.05) {
                     p.awake = false; p.item.x = p.sx; p.item.y = p.sy;
                 } else {
@@ -398,9 +399,27 @@ Item {
         } else sleepAll();
     }
 
+    function changeRadius(step) {
+        pushRadius = Math.max(0, Math.min(800, pushRadius + step));
+        ringFlash = 1; ringFade.restart();
+    }
+    NumberAnimation { id: ringFade; target: root; property: "ringFlash"; from: 1; to: 0; duration: 1400; easing.type: Easing.InQuad }
+
     // ------------------------------------------------------------------ mouse
+    property bool dragging: false
+    property real mouseX: cx
+    property real mouseY: cy
+    Rectangle {
+        x: root.mouseX - root.pushRadius; y: root.mouseY - root.pushRadius
+        width: root.pushRadius * 2; height: width; radius: width / 2
+        color: "transparent"; border.color: "#e0b25a"; border.width: 2
+        visible: root.mode === 1 && !root.focusCat && opacity > 0.01
+        opacity: Math.max(root.ringFlash, root.dragging ? 0.35 : 0) * 0.8
+    }
     MouseArea {
         anchors.fill: parent
+        hoverEnabled: true
+        onWheel: (w) => { if (root.mode === 1) root.changeRadius(w.angleDelta.y > 0 ? 25 : -25); }
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         property var picked: null
         property real px: 0
@@ -429,16 +448,17 @@ Item {
             picked = pick(m.x, m.y);
             if (!picked) return;
             if (picked.kind === 2 && !picked.awake && !focusCat) wake(picked);
-            sim.drag = picked; heat(0.3);
+            sim.drag = picked; heat(0.3); root.dragging = true;
         }
         onPositionChanged: (m) => {
+            root.mouseX = m.x; root.mouseY = m.y;
             if (!picked) return;
             if (Math.abs(m.x - px) + Math.abs(m.y - py) > 6) moved = true;
             picked.x = m.x - world.x; picked.y = m.y - world.y;
         }
         onReleased: (m) => {
             if (m.button === Qt.RightButton) return;
-            const p = picked; picked = null;
+            const p = picked; picked = null; root.dragging = false;
             if (p) { sim.drag = null; heat(0); }
             if (moved) return;
             if (p && p.kind === 1) { if (p === focusCat) closeCategory(true); else openCategory(p); }
@@ -453,6 +473,8 @@ Item {
         else if (e.key === Qt.Key_Tab) setMode((mode + 1) % 3);
         else if (e.key === Qt.Key_R) openAnim();
         else if (e.key === Qt.Key_H) showHud = !showHud;
+        else if (e.key === Qt.Key_Plus || e.key === Qt.Key_Equal) changeRadius(25);
+        else if (e.key === Qt.Key_Minus) changeRadius(-25);
         e.accepted = true;
     }
 
@@ -471,7 +493,7 @@ Item {
     Text {
         anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 30
         text: root.focusCat ? "drag any dot      click the category, empty space, right-click or Esc: back      Tab: physics mode"
-                            : "drag any node      click a category: open it      Tab: LIMITED / WAKE-UP / FULL      R: replay opening      H: numbers      Esc: close"
+                            : "drag any node      click a category: open it      Tab: LIMITED / WAKE-UP / FULL      wheel or +/-: radius      R: replay      H: numbers      Esc: close"
         font.family: root.fontFamily; font.pixelSize: 18; color: "#a49dc4"
     }
 
