@@ -1,0 +1,13 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Category": "Application Launchers",
+        "Description": "Application launcher that shows your apps as a graph",
+        "Icon": "distribute-graph",
+        "Id": "io.github.tobias2909.fuwa",
+        "License": "GPL-2.0-or-later",
+        "Name": "Fuwa",
+        "Version": "0.1"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

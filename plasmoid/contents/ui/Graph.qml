@@ -1,0 +1,844 @@
+/*
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+import QtQuick
+import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.components as KirigamiComponents
+
+// The graph: the user in the centre, the categories around it, every app as a dot around its
+// category, the favourites on a ring between centre and categories.
+//
+// Physics (WAKE-UP): a dot that has to move gets its own spring back to its place; dots within
+// pushRadius of the dragged node also push each other. Settled dots sleep and cost nothing.
+// The physics runs in fixed steps of 1/165 s, so it feels the same on every screen.
+//
+// All motion (physics, zoom, the opening burst) runs in one frame loop that is driven by the
+// window's own frame swaps. Qt Quick's own animations are not used for it: inside the Plasma
+// shell Qt can pace them by the refresh rate of a different screen. With nothing moving, the
+// loop stops and the graph costs nothing.
+Item {
+    id: g
+
+    // ---- set by Fuwa.qml
+    property Window win: null
+    property string fontFamily: "monospace"
+    property color accent: "#8b6cf0"
+    property bool dotNames: true
+    property string userName: ""
+    property url userFace: ""
+    property real speed: 1                  // KDE's animation speed: 1 = normal, 0 = no animations
+    property var highlight: null            // while searching: { storageId: true } of the matches
+
+    signal launchRequested(var entry)
+    signal contextRequested(var entry, real x, real y)
+    signal categoryContextRequested(var entry, real x, real y)
+    signal emptyContextRequested(real x, real y)
+    signal closeRequested()
+    signal hubClicked()
+
+    // ---- world space: the layout is made for this size and scaled to the screen
+    readonly property real worldW: 2560
+    readonly property real worldH: 1440
+    readonly property real cx: worldW / 2
+    readonly property real cy: worldH / 2 + 50
+    readonly property real pushRadius: 350
+    readonly property real stepMs: 1000 / 165
+
+    // ---- view (zoom and pan); the frame loop moves view* towards goal*
+    property real viewS: 1
+    property real viewX: 0
+    property real viewY: 0
+    property real goalS: 1
+    property real goalX: 0
+    property real goalY: 0
+    property real viewTau: 70               // ms; how quickly the view follows its goal
+    readonly property real fitS: Math.min(width / worldW, height / worldH)
+    readonly property real zoomRel: fitS > 0 ? viewS / fitS : 1
+    // dots turn into icons between 1.5x and 2x
+    readonly property real iconT: Math.max(0, Math.min(1, (zoomRel - 1.5) / 0.5))
+    readonly property bool zoomed: goalS > fitS * 1.01
+
+    // ---- state
+    property var sim: null
+    property var focusCat: null             // the opened category (a sim node) or null
+    property real burstS: 1                 // opening burst: the graph grows out of the centre
+    property real burstO: 1
+    property var tweens: []
+    property bool hot: false                // physics running
+    property bool looping: false
+    property double lastT: 0
+    property double acc: 0
+    property var hoverNode: null
+
+    // ---- numbers for the debug overlay
+    property bool collectStats: false
+    property int statFrames: 0
+    property real statPhysMs: 0
+    property int statSteps: 0
+    property int statAwake: 0
+    property int statPush: 0
+    property string statsText: ""
+
+    // ------------------------------------------------------------------ model and layout
+    property var pendingModel: null
+    property int layoutSerial: 0
+
+    function setModel(m): void {
+        pendingModel = m;
+        layoutSerial++;
+        layoutWorker.sendMessage({ serial: layoutSerial, counts: m.cats.map(c => c.apps.length),
+                                   width: worldW, height: worldH, cx: cx, cy: cy });
+    }
+
+    WorkerScript {
+        id: layoutWorker
+        source: "layout.mjs"
+        onMessage: msg => {
+            if (msg.serial === g.layoutSerial)
+                g.build(g.pendingModel, msg);
+        }
+    }
+
+    function catRadius(n) { return 22 + Math.sqrt(n) * 4.2; }
+
+    function build(m, lay): void {
+        destroyItems();
+        focusCat = null;
+        const s = { all: [], big: [], cats: [], apps: [], favs: [], clusters: [], dots: [],
+                    alpha: 0, alphaTarget: 0, drag: null, awakeList: [] };
+        const hub = { kind: 0, x: cx, y: cy, vx: 0, vy: 0, q: 7, hx: cx, hy: cy, apps: [] };
+        s.hub = hub;
+        s.all.push(hub); s.big.push(hub); s.clusters.push(hub);
+        for (let i = 0; i < m.cats.length; i++) {
+            const mc = m.cats[i], lc = lay.cats[i];
+            const c = { kind: 1, entry: mc, x: lc.x, y: lc.y, hx: lc.x, hy: lc.y, vx: 0, vy: 0, q: 5,
+                        r: catRadius(mc.apps.length), apps: [] };
+            s.all.push(c); s.big.push(c); s.cats.push(c); s.clusters.push(c);
+            for (let k = 0; k < mc.apps.length; k++) {
+                const l = lc.apps[k];
+                const p = { kind: 2, entry: mc.apps[k], cat: c, ox: l.ox, oy: l.oy, fx: l.fx, fy: l.fy,
+                            sx: l.ox, sy: l.oy, x: c.x + l.ox, y: c.y + l.oy, vx: 0, vy: 0, q: 1, awake: false };
+                c.apps.push(p); s.all.push(p); s.apps.push(p); s.dots.push(p);
+            }
+        }
+        placeFavourites(s, m.favs);
+        sim = s;
+        createItems();
+        applyHighlight();
+        console.log("Fuwa: graph of " + s.apps.length + " apps, " + s.favs.length + " favourites, layout " + lay.ms + " ms");
+    }
+
+    // Favourites sit on a ring a third of the way from the centre to the categories, each in the
+    // direction of its own category. Where several want the same spot they slide along the ring.
+    function placeFavourites(s, favs): void {
+        const a = 760 / 3, b = 420 / 3;
+        const list = favs.map(f => {
+            const c = f.catIdx >= 0 ? s.cats[f.catIdx] : null;
+            const t = c ? Math.atan2((c.hy - cy) / 420, (c.hx - cx) / 760) : Math.PI / 2;
+            return { entry: f, target: t, t: t };
+        });
+        list.sort((p, q) => p.target - q.target);
+        const pos = t => [a * Math.cos(t), b * Math.sin(t)];
+        for (let it = 0; it < 400; it++) {
+            let moved = false;
+            for (let i = 0; i < list.length; i++) {
+                for (let j = i + 1; j < list.length; j++) {
+                    const p = pos(list[i].t), q = pos(list[j].t);
+                    if (Math.abs(p[0] - q[0]) < 112 && Math.abs(p[1] - q[1]) < 66) {
+                        let d = list[j].t - list[i].t;
+                        while (d > Math.PI) d -= 2 * Math.PI;
+                        while (d < -Math.PI) d += 2 * Math.PI;
+                        const step = d >= 0 ? 0.012 : -0.012;
+                        list[i].t -= step;
+                        list[j].t += step;
+                        moved = true;
+                    }
+                }
+            }
+            for (const f of list) {
+                let d = f.target - f.t;
+                while (d > Math.PI) d -= 2 * Math.PI;
+                while (d < -Math.PI) d += 2 * Math.PI;
+                f.t += d * 0.01;
+            }
+            if (!moved && it > 40)
+                break;
+        }
+        for (const f of list) {
+            const p = pos(f.t);
+            const n = { kind: 3, entry: f.entry, cat: s.hub, ox: p[0], oy: p[1], sx: p[0], sy: p[1],
+                        x: cx + p[0], y: cy + p[1], vx: 0, vy: 0, q: 2, awake: false };
+            s.hub.apps.push(n); s.all.push(n); s.favs.push(n); s.dots.push(n);
+        }
+    }
+
+    // ------------------------------------------------------------------ physics pieces
+    // push-apart between every pair in N that is closer than sqrt(reach2)
+    function repel(N, K, reach2): void {
+        const n = N.length;
+        for (let i = 0; i < n; i++) {
+            const p = N[i];
+            for (let j = i + 1; j < n; j++) {
+                const o = N[j];
+                let dx = o.x - p.x, dy = o.y - p.y;
+                const d2 = dx * dx + dy * dy + 1;
+                if (d2 > reach2)
+                    continue;
+                const f = K * p.q * o.q / (d2 * Math.sqrt(d2));
+                dx *= f; dy *= f;
+                p.vx -= dx; p.vy -= dy; o.vx += dx; o.vy += dy;
+            }
+        }
+    }
+    function bigForces(): void {
+        const s = sim, a = s.alpha, h = s.hub;
+        for (const c of s.cats) {
+            const dx = c.x - h.x, dy = c.y - h.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+            const k = (d - 480) / d * 0.04 * a;
+            h.vx += dx * k; h.vy += dy * k; c.vx -= dx * k; c.vy -= dy * k;
+            c.vx += (c.hx - c.x) * 0.04; c.vy += (c.hy - c.y) * 0.04;
+        }
+        h.vx += (h.hx - h.x) * 0.08; h.vy += (h.hy - h.y) * 0.08;
+    }
+    function slotSprings(D): void {
+        for (const p of D) {
+            p.vx += (p.cat.x + p.sx - p.x) * 0.06;
+            p.vy += (p.cat.y + p.sy - p.y) * 0.06;
+        }
+    }
+    // returns the largest speed, so the caller knows when everything has come to rest
+    function integrate(N, clamp): real {
+        let maxV = 0;
+        const x0 = 40, x1 = worldW - 40, y0 = 260, y1 = worldH - 70;
+        for (const p of N) {
+            if (p === sim.drag) { p.vx = p.vy = 0; continue; }
+            p.vx *= 0.6; p.vy *= 0.6; p.x += p.vx; p.y += p.vy;
+            if (clamp) { p.x = Math.max(x0, Math.min(x1, p.x)); p.y = Math.max(y0, Math.min(y1, p.y)); }
+            const v = Math.abs(p.vx) + Math.abs(p.vy);
+            if (v > maxV) maxV = v;
+        }
+        return maxV;
+    }
+    function wake(p): void {
+        if (p.awake) return;
+        p.awake = true;
+        p.x = p.cat.x + p.sx; p.y = p.cat.y + p.sy; p.vx = p.vy = 0;
+        sim.awakeList.push(p);
+    }
+    function sleepAll(): void {
+        for (const p of sim.dots) {
+            p.awake = false;
+            p.x = p.cat.x + p.sx; p.y = p.cat.y + p.sy; p.vx = p.vy = 0;
+            if (p.item) { p.item.x = p.sx; p.item.y = p.sy; }
+        }
+        sim.awakeList = [];
+    }
+
+    // one fixed physics step; returns true when everything is at rest
+    function step(): bool {
+        const s = sim, K = 1200 * s.alpha;
+        let maxV = 0;
+        if (focusCat) {
+            const N = [focusCat].concat(focusCat.apps);
+            repel(N, K, 90000);
+            slotSprings(focusCat.apps);
+            focusCat.vx += (focusCat.hx - focusCat.x) * 0.08;
+            focusCat.vy += (focusCat.hy - focusCat.y) * 0.08;
+            maxV = integrate(N, false);
+            statAwake = focusCat.apps.length;
+            statPush = focusCat.apps.length;
+            return maxV < 0.03;
+        }
+        const d = s.drag, r2 = pushRadius * pushRadius;
+        for (const c of s.clusters) {
+            const fast = Math.abs(c.vx) + Math.abs(c.vy) > 1.5;
+            for (const p of c.apps) {
+                if (p.awake) continue;
+                if (fast || c === d) { wake(p); continue; }
+                if (d) {
+                    const dx = c.x + p.sx - d.x, dy = c.y + p.sy - d.y;
+                    if (dx * dx + dy * dy < r2) wake(p);
+                }
+            }
+        }
+        const A = s.awakeList, near = [];
+        if (d)
+            for (const p of A) {
+                const dx = p.x - d.x, dy = p.y - d.y;
+                if (dx * dx + dy * dy < r2) near.push(p);
+            }
+        repel(near.length ? near.concat(s.big) : s.big, K, 62500);
+        bigForces();
+        slotSprings(A);
+        maxV = Math.max(integrate(s.big, true), integrate(A, true));
+        // settled dots go back to sleep, snapped into their place
+        const still = [];
+        for (const p of A) {
+            const ex = p.cat.x + p.sx - p.x, ey = p.cat.y + p.sy - p.y;
+            const c = p.cat, catSlow = Math.abs(c.vx) + Math.abs(c.vy) < 0.2;
+            let isNear = false;
+            if (d) { const dx = p.x - d.x, dy = p.y - d.y; isNear = dx * dx + dy * dy < r2; }
+            if (p !== d && !isNear && catSlow && ex * ex + ey * ey < 0.4 && Math.abs(p.vx) + Math.abs(p.vy) < 0.05) {
+                p.awake = false;
+                p.item.x = p.sx; p.item.y = p.sy;
+            } else {
+                still.push(p);
+            }
+        }
+        s.awakeList = still;
+        statAwake = still.length;
+        statPush = near.length;
+        return still.length === 0 && maxV < 0.03;
+    }
+
+    function writeItems(): void {
+        const s = sim, h = s.hub;
+        hubItem.x = h.x; hubItem.y = h.y;
+        for (const c of s.cats) { c.item.x = c.x; c.item.y = c.y; }
+        for (const p of s.awakeList) { p.item.x = p.x - p.cat.x; p.item.y = p.y - p.cat.y; }
+        if (focusCat)
+            for (const p of focusCat.apps) { p.item.x = p.x - focusCat.x; p.item.y = p.y - focusCat.y; }
+    }
+
+    function heat(target): void {
+        sim.alphaTarget = target;
+        sim.alpha = Math.max(sim.alpha, target, 0.12);
+        hot = true;
+        kick();
+    }
+
+    // ------------------------------------------------------------------ the frame loop
+    function kick(): void {
+        if (!looping) {
+            looping = true;
+            lastT = Date.now();
+            acc = 0;
+        }
+        if (win) win.update();
+    }
+
+    Connections {
+        target: g.win
+        enabled: g.looping
+        function onFrameSwapped(): void { g.frame(); }
+    }
+
+    function frame(): void {
+        const t = Date.now();
+        const dt = Math.min(100, t - lastT);
+        lastT = t;
+        let busy = runTweens(t);
+        busy = followView(dt) || busy;
+        if (hot && sim) {
+            const t0 = Date.now();
+            acc += dt;
+            let n = 0, rest = false;
+            while (acc >= stepMs && n < 6) {
+                sim.alpha += (sim.alphaTarget - sim.alpha) * 0.03;
+                rest = step();
+                acc -= stepMs;
+                n++;
+            }
+            if (n === 6) acc = 0;
+            writeItems();
+            if (!sim.drag && sim.alpha < 0.01 && rest) hot = false;
+            if (collectStats) { statPhysMs += Date.now() - t0; statSteps += n; }
+            busy = busy || hot;
+        }
+        if (collectStats) statFrames++;
+        if (busy) win.update();
+        else looping = false;
+    }
+
+    // tweens: { t0, dur, from, to, ease, set }
+    function tween(from, to, dur, ease, set): void {
+        const d = dur * speed;
+        if (d <= 0) { set(to); return; }
+        tweens.push({ t0: Date.now(), dur: d, from: from, to: to, ease: ease, set: set });
+        set(from);
+        kick();
+    }
+    function runTweens(t): bool {
+        if (!tweens.length) return false;
+        const left = [];
+        for (const tw of tweens) {
+            const u = Math.min(1, (t - tw.t0) / tw.dur);
+            tw.set(tw.from + (tw.to - tw.from) * tw.ease(u));
+            if (u < 1) left.push(tw);
+        }
+        tweens = left;
+        return left.length > 0;
+    }
+    function outCubic(u) { return 1 - Math.pow(1 - u, 3); }
+    function outBack(u) { const c = 1.2, c3 = c + 1; return 1 + c3 * Math.pow(u - 1, 3) + c * Math.pow(u - 1, 2); }
+
+    function followView(dt): bool {
+        const ds = goalS - viewS, dx = goalX - viewX, dy = goalY - viewY;
+        if (Math.abs(ds) < 0.0005 && Math.abs(dx) < 0.3 && Math.abs(dy) < 0.3) {
+            if (ds !== 0 || dx !== 0 || dy !== 0) { viewS = goalS; viewX = goalX; viewY = goalY; }
+            return false;
+        }
+        const k = speed > 0 ? 1 - Math.exp(-dt / (viewTau * speed)) : 1;
+        viewS += ds * k; viewX += dx * k; viewY += dy * k;
+        return true;
+    }
+
+    // ------------------------------------------------------------------ view
+    function fitGoal(): void {
+        goalS = fitS;
+        goalX = (width - worldW * fitS) / 2;
+        goalY = (height - worldH * fitS) / 2;
+    }
+    function clampGoal(): void {
+        if (goalS <= fitS * 1.001) { fitGoal(); return; }
+        goalX = Math.max(width / 2 - worldW * goalS, Math.min(width / 2, goalX));
+        goalY = Math.max(height / 2 - worldH * goalS, Math.min(height / 2, goalY));
+    }
+    function zoomAt(mx, my, factor): void {
+        const s = Math.max(fitS, Math.min(fitS * 3, goalS * factor));
+        const wx = (mx - goalX) / goalS, wy = (my - goalY) / goalS;
+        goalS = s; goalX = mx - wx * s; goalY = my - wy * s;
+        viewTau = 70;
+        clampGoal();
+        if (focusCat && goalS < fitS * 1.3) closeCategory(false);
+        kick();
+    }
+    function zoomOut(): void {
+        if (focusCat) closeCategory(true);
+        viewTau = 110;
+        fitGoal();
+        kick();
+    }
+    onWidthChanged: if (!zoomed) { fitGoal(); viewS = goalS; viewX = goalX; viewY = goalY; }
+    onHeightChanged: if (!zoomed) { fitGoal(); viewS = goalS; viewX = goalX; viewY = goalY; }
+
+    // ------------------------------------------------------------------ opening and resetting
+    function prepareOpen(): void {
+        tweens = [];
+        if (sim) {
+            if (focusCat) closeCategory(false);
+            sim.drag = null;
+            for (const c of sim.big) { c.x = c.hx; c.y = c.hy; c.vx = c.vy = 0; }
+            sleepAll();
+            writeItems();
+            sim.alpha = 0;
+            hot = false;
+        }
+        setHover(null);
+        fitGoal();
+        viewS = goalS; viewX = goalX; viewY = goalY;
+    }
+    function playOpening(): void {
+        tween(0.05, 1, 250, outBack, v => { burstS = v; burstO = Math.min(1, v * 1.4); });
+    }
+
+    // ------------------------------------------------------------------ opening a category
+    function openCategory(c): void {
+        if (focusCat === c) return;
+        if (focusCat) closeCategory(false);
+        for (const p of c.apps) { wake(p); p.sx = p.fx; p.sy = p.fy; }
+        sim.awakeList = sim.awakeList.filter(p => p.cat !== c);   // the focus path owns these now
+        focusCat = c;
+        // zoom onto it, as close as icon level allows while its rings still fit
+        let far = 1;
+        for (const p of c.apps) far = Math.max(far, Math.hypot(p.fx, p.fy));
+        const s = Math.max(fitS * 1.6, Math.min(fitS * 2, 0.42 * Math.min(width, height - 200) / (far + 40)));
+        goalS = s;
+        goalX = width / 2 - c.hx * s;
+        goalY = (height + 120) / 2 - c.hy * s;
+        viewTau = 110;
+        heat(0.25);
+        sim.alphaTarget = 0;
+    }
+    function closeCategory(zoomBack): void {
+        if (!focusCat) return;
+        const c = focusCat;
+        focusCat = null;
+        for (const p of c.apps) { p.sx = p.ox; p.sy = p.oy; if (!sim.awakeList.includes(p)) sim.awakeList.push(p); }
+        heat(0.1);
+        if (zoomBack) { viewTau = 110; fitGoal(); }
+    }
+    onFocusCatChanged: {
+        if (!sim) return;
+        for (const c of sim.cats) {
+            c.item.opened = c === focusCat;
+            c.item.dimmed = focusCat !== null && c !== focusCat;
+            for (const p of c.apps) p.item.big = c === focusCat;
+        }
+        favLayer.dimmed = focusCat !== null;
+    }
+
+    // ------------------------------------------------------------------ search highlight
+    onHighlightChanged: applyHighlight()
+    function applyHighlight(): void {
+        if (!sim) return;
+        for (const p of sim.dots) p.item.lit = highlight === null ? 0 : (highlight[p.entry.id] ? 1 : -1);
+    }
+
+    // ------------------------------------------------------------------ hover
+    function setHover(n): void {
+        if (n === hoverNode) return;
+        if (hoverNode && hoverNode.item && (hoverNode.kind === 2 || hoverNode.kind === 3)) { hoverNode.item.hovered = false; hoverNode.item.showDesc = false; }
+        hoverNode = n;
+        if (n && n.item && (n.kind === 2 || n.kind === 3)) { n.item.hovered = true; descTimer.restart(); }
+        else descTimer.stop();
+    }
+    Timer {
+        id: descTimer
+        interval: 500
+        onTriggered: if (g.hoverNode && g.hoverNode.item) g.hoverNode.item.showDesc = true
+    }
+
+    // ------------------------------------------------------------------ items
+    Item {
+        id: world
+        x: g.viewX
+        y: g.viewY
+        scale: g.viewS
+        transformOrigin: Item.TopLeft
+
+        Item {
+            id: burst
+            opacity: g.burstO
+            transform: Scale { origin.x: g.cx; origin.y: g.cy; xScale: g.burstS; yScale: g.burstS }
+
+            Item {
+                id: hubEdgeLayer
+                opacity: (g.focusCat ? 0.15 : 1) * (g.highlight !== null ? 0.3 : 1)
+            }
+            Item { id: clusterLayer }
+            Item {
+                id: favLayer
+                property bool dimmed: false
+                x: hubItem.x
+                y: hubItem.y
+                opacity: dimmed ? 0.25 : 1
+                Item { id: favEdgeLayer; opacity: g.highlight !== null ? 0.3 : 1 }
+                Item { id: favOrigin }
+            }
+        }
+
+        Item {
+            id: hubItem
+            x: g.cx
+            y: g.cy
+            opacity: g.focusCat ? 0.3 : 1
+            Repeater {
+                model: 4
+                Rectangle {
+                    required property int index
+                    readonly property real r: 70 + index * 13
+                    x: -r; y: -r; width: r * 2; height: r * 2; radius: r
+                    color: g.accent
+                    opacity: 0.10 / (index + 1)
+                }
+            }
+            Rectangle {
+                x: -60; y: -60; width: 120; height: 120; radius: 60
+                color: Qt.darker(g.accent, 2.6)
+                border.color: Qt.lighter(g.accent, 1.3)
+                border.width: 4
+            }
+            KirigamiComponents.Avatar {
+                x: -54; y: -54; width: 108; height: 108
+                source: g.userFace
+                name: g.userName
+                cache: false
+            }
+            Text {
+                anchors.horizontalCenter: parent.left
+                y: 70
+                text: g.userName
+                font.family: g.fontFamily
+                font.pixelSize: 22
+                font.bold: true
+                color: "#ece6ff"
+                style: Text.Outline
+                styleColor: "#0b0b14"
+            }
+        }
+    }
+
+    Component {
+        id: edgeComp
+        Rectangle {     // a line from item a to item b, both in this line's coordinate space
+            property Item a
+            property Item b
+            x: a.x
+            y: a.y - height / 2
+            width: Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
+            rotation: Math.atan2(b.y - a.y, b.x - a.x) * 57.29578
+            transformOrigin: Item.Left
+            antialiasing: true
+        }
+    }
+
+    Component {
+        id: clusterComp
+        Item {
+            id: cl
+            property string label
+            property string icon
+            property color col
+            property real r
+            property bool opened: false
+            property bool dimmed: false
+            readonly property Item origin: originItem
+            property alias edges: edgeLayer
+            property alias dots: dotLayer
+            opacity: dimmed ? 0.3 : 1
+            scale: dimmed ? 0.8 : 1
+            Item { id: originItem }
+            Item { id: edgeLayer; opacity: g.highlight !== null ? 0.3 : 1 }
+            Item { id: dotLayer }
+            Repeater {
+                model: 3
+                Rectangle {
+                    required property int index
+                    readonly property real gr: cl.r + 7 + index * 8 + (cl.opened ? 10 : 0)
+                    x: -gr; y: -gr; width: gr * 2; height: gr * 2; radius: gr
+                    color: cl.col
+                    opacity: (cl.opened ? 0.12 : 0.07) / (index + 1)
+                }
+            }
+            Rectangle {
+                x: -cl.r; y: -cl.r; width: 2 * cl.r; height: 2 * cl.r; radius: cl.r
+                color: Qt.darker(cl.col, cl.opened ? 1.15 : 1.7)
+                border.color: Qt.lighter(cl.col, 1.2)
+                border.width: cl.opened ? 4 : 2.5
+            }
+            Kirigami.Icon {
+                // drawn at twice the size and scaled down, so it stays sharp when zoomed in
+                width: cl.r * 2.2; height: width
+                x: -width / 2; y: -height / 2
+                scale: 0.5
+                source: cl.icon
+            }
+            Text {
+                anchors.horizontalCenter: parent.left
+                y: cl.r + 6
+                text: cl.label
+                font.family: g.fontFamily
+                font.pixelSize: cl.opened ? 24 : 20
+                font.bold: true
+                color: cl.col
+                style: Text.Outline
+                styleColor: "#0b0b14"
+            }
+        }
+    }
+
+    Component {
+        id: dotComp
+        Item {
+            id: dot
+            property string label
+            property string desc
+            property string icon
+            property color col
+            property bool isNew: false
+            property bool fav: false             // favourites are always icons
+            property bool big: false             // inside the opened category
+            property int lit: 0                  // search: 1 match, -1 no match, 0 no search
+            property bool hovered: false
+            property bool showDesc: false
+            readonly property real iconLevel: fav || big ? 1 : g.iconT
+            readonly property real iconSize: fav ? 40 : 30
+            opacity: lit < 0 ? 0.16 : 1
+            z: hovered ? 2 : 0
+
+            Rectangle {     // glow: search match or newly installed
+                visible: dot.lit > 0 || dot.isNew
+                readonly property real gr: dot.iconLevel > 0.5 ? dot.iconSize * 0.75 : 14
+                x: -gr; y: -gr; width: gr * 2; height: gr * 2; radius: gr
+                color: dot.lit > 0 ? g.accent : dot.col
+                opacity: dot.lit > 0 ? 0.35 : 0.22
+            }
+            Rectangle {
+                visible: dot.iconLevel < 1
+                x: -4.5; y: -4.5; width: 9; height: 9; radius: 4.5
+                color: dot.col
+                opacity: 0.9 * (1 - dot.iconLevel)
+            }
+            Kirigami.Icon {
+                visible: dot.iconLevel > 0.01
+                width: dot.iconSize * 2; height: width
+                x: -width / 2; y: -height / 2
+                scale: 0.5
+                opacity: dot.iconLevel
+                source: dot.icon
+            }
+            Text {
+                id: nameText
+                x: dot.fav ? -implicitWidth / 2 : 9 + (dot.iconSize / 2 - 4) * dot.iconLevel
+                y: dot.fav ? dot.iconSize / 2 + 2 : -9
+                text: dot.label
+                font.family: g.fontFamily
+                font.pixelSize: dot.fav ? 12 : 13
+                color: "#ece8f8"
+                style: Text.Outline
+                styleColor: "#0b0b14"
+                opacity: dot.hovered || dot.lit > 0 ? 1
+                       : dot.fav ? 0.8
+                       : (g.dotNames || dot.iconLevel > 0.3 ? 0.5 + 0.4 * dot.iconLevel : 0)
+            }
+            Text {
+                visible: dot.showDesc && dot.desc !== ""
+                x: dot.fav ? -width / 2 : nameText.x
+                y: nameText.y + nameText.height
+                width: Math.min(implicitWidth, 300)
+                text: dot.desc
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                font.family: g.fontFamily
+                font.pixelSize: 11
+                color: "#c9c2e0"
+                style: Text.Outline
+                styleColor: "#0b0b14"
+            }
+        }
+    }
+
+    function destroyItems(): void {
+        for (const layer of [hubEdgeLayer, clusterLayer, favEdgeLayer]) {
+            for (const ch of layer.children) ch.destroy();
+        }
+        for (const ch of favLayer.children) if (ch !== favEdgeLayer && ch !== favOrigin) ch.destroy();
+        hoverNode = null;
+    }
+
+    function createItems(): void {
+        const s = sim;
+        for (const c of s.cats) {
+            const e = c.entry;
+            c.item = clusterComp.createObject(clusterLayer, { label: e.name, icon: e.icon, col: e.color, r: c.r, x: c.x, y: c.y });
+            edgeComp.createObject(hubEdgeLayer, { a: hubItem, b: c.item, height: 2, color: e.color, opacity: 0.55 });
+            for (const p of c.apps) {
+                const a = p.entry;
+                p.item = dotComp.createObject(c.item.dots, { label: a.name, desc: a.desc, icon: a.icon, col: e.color,
+                                                              isNew: a.isNew, x: p.sx, y: p.sy });
+                edgeComp.createObject(c.item.edges, { a: c.item.origin, b: p.item, height: 1, color: e.color, opacity: 0.25 });
+            }
+        }
+        for (const f of s.favs) {
+            const e = f.entry;
+            f.item = dotComp.createObject(favLayer, { label: e.name, desc: e.desc, icon: e.icon, col: e.color,
+                                                       fav: true, x: f.sx, y: f.sy });
+            edgeComp.createObject(favEdgeLayer, { a: favOrigin, b: f.item, height: 1.5, color: e.color, opacity: 0.45 });
+        }
+        s.awakeList = [];
+    }
+
+    // ------------------------------------------------------------------ mouse
+    function toWorld(mx, my) { return [(mx - viewX) / viewS, (my - viewY) / viewS]; }
+
+    function pick(mx, my) {
+        if (!sim) return null;
+        const s = sim, w = toWorld(mx, my), wx = w[0], wy = w[1];
+        if (!focusCat && Math.hypot(wx - hubItem.x, wy - hubItem.y) < 62) return s.hub;
+        let best = null, bd = 1e9;
+        for (const c of s.cats) {
+            if (focusCat && c !== focusCat) continue;
+            const d = Math.hypot(wx - c.item.x, wy - c.item.y);
+            if (d < c.r + 6 && d < bd) { best = c; bd = d; }
+        }
+        if (best) return best;
+        const iconR = 8 + 12 * iconT;
+        for (const p of s.apps) {
+            if (focusCat && p.cat !== focusCat) continue;
+            const d = Math.hypot(wx - (p.cat.item.x + p.item.x), wy - (p.cat.item.y + p.item.y));
+            const r = p.item.big ? 22 : iconR;
+            if (d < r && d < bd) { best = p; bd = d; }
+        }
+        if (!focusCat)
+            for (const f of s.favs) {
+                const d = Math.hypot(wx - (hubItem.x + f.item.x), wy - (hubItem.y + f.item.y));
+                if (d < 26 && d < bd) { best = f; bd = d; }
+            }
+        return best;
+    }
+
+    MouseArea {
+        id: mouse
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        property var picked: null
+        property bool panning: false
+        property real px: 0
+        property real py: 0
+        property real startX: 0
+        property real startY: 0
+        property bool moved: false
+
+        onWheel: w => g.zoomAt(w.x, w.y, w.angleDelta.y > 0 ? 1.18 : 1 / 1.18)
+
+        onPressed: m => {
+            px = m.x; py = m.y; startX = g.goalX; startY = g.goalY; moved = false;
+            if (m.button === Qt.RightButton) return;
+            picked = g.pick(m.x, m.y);
+            if (!picked) { panning = g.zoomed; return; }
+            const s = g.sim;
+            if ((picked.kind === 2 || picked.kind === 3) && !picked.awake && picked.cat !== g.focusCat) g.wake(picked);
+            s.drag = picked;
+            g.heat(0.3);
+        }
+        onPositionChanged: m => {
+            if (Math.abs(m.x - px) + Math.abs(m.y - py) > 6) moved = true;
+            if (picked) {
+                const w = g.toWorld(m.x, m.y);
+                picked.x = w[0]; picked.y = w[1];
+                if (picked.kind === 2 && picked.cat === g.focusCat) { /* focus path moves it */ }
+                g.kick();
+            } else if (panning && (pressedButtons & Qt.LeftButton)) {
+                g.goalX = startX + m.x - px;
+                g.goalY = startY + m.y - py;
+                g.viewTau = 25;
+                g.clampGoal();
+                g.kick();
+            } else if (!pressed) {
+                g.setHover(g.pick(m.x, m.y));
+            }
+        }
+        onExited: g.setHover(null)
+        onReleased: m => {
+            if (m.button === Qt.RightButton) {
+                const n = g.pick(m.x, m.y);
+                if (n && (n.kind === 2 || n.kind === 3)) g.contextRequested(n.entry, m.x, m.y);
+                else if (n && n.kind === 1) g.categoryContextRequested(n.entry, m.x, m.y);
+                else if (!n) g.emptyContextRequested(m.x, m.y);
+                return;
+            }
+            const p = picked;
+            picked = null;
+            panning = false;
+            if (p) { g.sim.drag = null; g.heat(0); }
+            if (moved) return;
+            if (!p) {
+                if (g.zoomed || g.focusCat) g.zoomOut();
+                else g.closeRequested();
+            } else if (p.kind === 0) {
+                g.hubClicked();
+            } else if (p.kind === 1) {
+                if (p === g.focusCat) g.zoomOut(); else g.openCategory(p);
+            } else {
+                g.launchRequested(p.entry);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ debug numbers
+    Timer {
+        interval: 1000
+        repeat: true
+        running: g.collectStats
+        onTriggered: {
+            const f = g.statFrames;
+            g.statsText = f + " fps   physics " + (g.statSteps ? (g.statPhysMs / Math.max(1, f)).toFixed(2) : "0.00")
+                        + " ms/frame   " + g.statSteps + " steps/s   awake " + g.statAwake + "   pushing " + g.statPush
+                        + "   zoom " + g.zoomRel.toFixed(2) + "x";
+            g.statFrames = 0; g.statPhysMs = 0; g.statSteps = 0;
+        }
+    }
+}

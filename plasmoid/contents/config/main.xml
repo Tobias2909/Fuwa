@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="General">
+    <entry name="hintsSeen" type="Bool">
+      <label>The key hints were shown once</label>
+      <default>false</default>
+    </entry>
+    <entry name="recentCount" type="Int">
+      <label>Number of recent apps under the search field</label>
+      <default>8</default>
+    </entry>
+    <entry name="darkness" type="Int">
+      <label>How much the wallpaper is darkened, in percent</label>
+      <default>60</default>
+    </entry>
+    <entry name="dotNames" type="Bool">
+      <label>Names on small dots in the overview</label>
+      <default>true</default>
+    </entry>
+    <entry name="accentMode" type="Int">
+      <label>0: KDE accent colour, 1: Fuwa blue</label>
+      <default>0</default>
+    </entry>
+  </group>
+</kcfg>
