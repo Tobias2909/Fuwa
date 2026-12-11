@@ -138,10 +138,23 @@ KDE's normal settings window for widgets, opened from the right-click menu on em
 - The prototype stays in `prototype/` as the measuring tool for the physics cost.
 - License GPL-2.0-or-later, because code from KDE's own launchers will be reused.
 
-## To find out first, before building on it
+## How it fits into Plasma (checked on Plasma 6.8)
 
-- How Meta can be pointed at Fuwa, and back, on the current Plasma.
-- Whether a panel widget can take no space at all.
-- Whether Qt Quick inside the Plasma shell runs at the screen's refresh rate: a native-Wayland Qt Quick
-  test window was held at 60 fps on a 165 Hz screen, while the same test through XWayland ran at 165.
-- How the widget reads the wallpaper of the screen it opens on.
+- **Meta:** Meta and Alt+F1 both belong to Plasma's "Activate Application Launcher" shortcut, which
+  opens the launcher widget of the active screen. Installing Fuwa takes Meta off that shortcut (Alt+F1
+  stays and keeps opening Kickoff) and gives it to Fuwa's widget as the widget's own global shortcut.
+  Pointing Meta back reverses both steps. Both go through kglobalaccel's D-Bus interface and the Plasma
+  scripting API; no config file is edited by hand.
+- **Invisible in the panel:** a widget that sets its status to hidden takes no space in the panel and
+  still receives its global shortcut. It shows up in the panel's edit mode, so it can be configured or
+  removed there.
+- **Frame rate:** inside the Plasma shell, Qt Quick's own animations (Behavior, NumberAnimation,
+  FrameAnimation) can be held at 60 fps when Qt takes a 60 Hz screen as its primary screen. A frame loop
+  that is driven by the window's own frame swaps runs at the screen's real rate (165 fps measured).
+  Fuwa therefore moves everything (physics, zoom, opening burst, fades) in its own frame loop from
+  elapsed time, and stops the loop when nothing moves.
+- **Wallpaper:** the widget asks the Plasma shell for each desktop's wallpaper plugin, its settings and
+  its screen geometry (Plasma scripting over D-Bus, about 100 ms), and matches the geometry to the screen
+  it opens on. The answer is fetched in the background and cached, so opening never waits for it.
+- **Updates:** Plasma keeps a widget's loaded QML until the shell restarts, so the update script
+  restarts the Plasma shell (the panel blinks once).
