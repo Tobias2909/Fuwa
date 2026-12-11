@@ -2,34 +2,101 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
-// Lays the graph out once, off the GUI thread. The categories start on an ellipse around the
-// centre, each app on a spiral around its category; a short force simulation then pushes
-// everything apart so nothing overlaps. Coordinates are in the graph's world space.
+// Lays the graph out once, off the GUI thread. Coordinates are in the graph's world space.
 //
-// In:  { serial, counts: [apps per category], width, height, cx, cy }
-// Out: { serial, ms, cats: [{ x, y, apps: [{ ox, oy, fx, fy }] }] }
-//      ox/oy: the app's place relative to its category in the overview;
-//      fx/fy: its place when the category is opened (wider rings).
+// 1. The categories start on an ellipse around the centre, each app on a spiral around its
+//    category; a short force simulation pushes the dots apart.
+// 2. The names: every app's name goes on the side of its dot that faces away from its category,
+//    and the dots are moved until no name overlaps another name, a dot, a category (its circle and
+//    its name) or the favourites around the centre. Where two categories' apps collide, the whole
+//    categories move apart.
+// 3. The same for each category opened: bigger icons, its apps on wider rings.
+//
+// In:  { serial, width, height, cx, cy,
+//        geo: { lineH, catLabelH, catLabelHOpen, favA, favB },
+//        cats: [{ r, lw, lwOpen, w: [name width of each app] }] }
+// Out: { serial, ms, overlaps,
+//        cats: [{ x, y, fext: { l, t, r, b }, apps: [{ ox, oy, side, fx, fy, fside }] }] }
+//      ox/oy, side: the app's place relative to its category in the overview and the side of its
+//      name (1 right, -1 left); fx/fy, fside: the same when the category is opened; fext: how far
+//      the opened category reaches, names included.
+
+const GAP = 3;
+
+// how far box a has to move to clear box b (along the shorter way), or null
+function boxOut(a, b) {
+    const ox = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+    const oy = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+    if (ox <= 0 || oy <= 0)
+        return null;
+    if (oy <= ox)
+        return [0, (a[1] + a[3] >= b[1] + b[3] ? 1 : -1) * (oy + GAP)];
+    return [(a[0] + a[2] >= b[0] + b[2] ? 1 : -1) * (ox + GAP), 0];
+}
+
+// how far box b has to move to clear the circle (px, py, R), or null
+function circleOut(b, px, py, R) {
+    const qx = Math.max(b[0], Math.min(px, b[2])), qy = Math.max(b[1], Math.min(py, b[3]));
+    const dx = qx - px, dy = qy - py, d = Math.sqrt(dx * dx + dy * dy);
+    if (d >= R)
+        return null;
+    if (d > 0.01) {
+        const k = (R - d + GAP) / d;
+        return [dx * k, dy * k];
+    }
+    const bx = (b[0] + b[2]) / 2 - px, by = (b[1] + b[3]) / 2 - py, l = Math.sqrt(bx * bx + by * by) || 1;
+    return [bx / l * R * 0.5, by / l * R * 0.5];
+}
+
+// how far box b has to move to leave the ellipse (a, e) around (px, py), or null
+function ellipseOut(b, px, py, a, e) {
+    const qx = Math.max(b[0], Math.min(px, b[2])) - px, qy = Math.max(b[1], Math.min(py, b[3])) - py;
+    const v = (qx / a) * (qx / a) + (qy / e) * (qy / e);
+    if (v >= 1 || v < 1e-6)
+        return null;
+    const k = 1 / Math.sqrt(v) - 1;
+    return [qx * k + Math.sign(qx) * GAP, qy * k + Math.sign(qy) * GAP];
+}
+
+// The box an app takes: its dot (or icon) and its name on one side. Must match the dot delegate
+// in Graph.qml: the name starts 9 px from the dot (20 px from an icon), 9 px above its centre.
+function appBox(x, y, w, side, lineH, open) {
+    const body = open ? 17 : 6, gap = open ? 20 : 9;
+    const top = Math.min(y - body, y - 10), bottom = Math.max(y + body, y - 9 + lineH + 1);
+    // room after the end of a name, so two names never read as one
+    return side > 0 ? [x - body, top, x + gap + w + 14, bottom]
+                    : [x - gap - w - 14, top, x + body, bottom];
+}
+
+function sideFor(a, ox) {
+    if (ox > 6) a.side = 1;
+    else if (ox < -6) a.side = -1;
+}
 
 WorkerScript.onMessage = function (m) {
     const t0 = Date.now();
+    const G = m.geo;
     const all = [], big = [], springs = [], cats = [];
     const hub = { x: m.cx, y: m.cy, vx: 0, vy: 0, q: 7, hx: m.cx, hy: m.cy };
     all.push(hub);
     big.push(hub);
-    const n = m.counts.length;
+    const n = m.cats.length;
+
+    // ---- 1. dots only
     for (let i = 0; i < n; i++) {
+        const mc = m.cats[i];
         const a = -Math.PI / 2 + i * 2 * Math.PI / n;
-        const c = { x: m.cx + Math.cos(a) * 760, y: m.cy + Math.sin(a) * 420, vx: 0, vy: 0, q: 5, apps: [] };
+        const c = { x: m.cx + Math.cos(a) * 760, y: m.cy + Math.sin(a) * 420, vx: 0, vy: 0, q: 5, apps: [],
+                    r: mc.r, lw: mc.lw, lwOpen: mc.lwOpen };
         c.hx = c.x;
         c.hy = c.y;
         all.push(c);
         big.push(c);
         cats.push(c);
         springs.push([hub, c, 480, 0.08]);
-        for (let k = 0; k < m.counts[i]; k++) {
+        for (let k = 0; k < mc.w.length; k++) {
             const g = k * 2.39996, d = 52 + 18 * Math.sqrt(k + 1), fd = 120 + 40 * Math.sqrt(k + 1);
-            const p = { x: c.x + Math.cos(g) * d, y: c.y + Math.sin(g) * d, vx: 0, vy: 0, q: 1,
+            const p = { x: c.x + Math.cos(g) * d, y: c.y + Math.sin(g) * d, vx: 0, vy: 0, q: 1, cat: c, w: mc.w[k],
                         fx: Math.cos(g) * fd, fy: Math.sin(g) * fd * 0.8 };
             c.apps.push(p);
             all.push(p);
@@ -73,12 +140,161 @@ WorkerScript.onMessage = function (m) {
         alpha *= 0.978;
     }
 
+    // ---- 2. names in the overview
+    const apps = [];
+    for (const c of cats) {
+        c.px = c.x;                 // where step 1 put it: a weak pull back keeps the shape
+        c.py = c.y;
+        for (const a of c.apps) {
+            a.ox = a.tx = a.x - c.x;
+            a.oy = a.ty = a.y - c.y;
+            a.side = a.ox < 0 ? -1 : 1;
+            apps.push(a);
+        }
+    }
+    const box = a => appBox(a.cat.x + a.ox, a.cat.y + a.oy, a.w, a.side, G.lineH, false);
+    const labelBox = (c, open) => {
+        const w = open ? c.lwOpen : c.lw, h = open ? G.catLabelHOpen : G.catLabelH;
+        return [c.x - w / 2 - 3, c.y + c.r + 5, c.x + w / 2 + 3, c.y + c.r + 6 + h];
+    };
+    // move app a by (dx, dy): its own share, and the rest moves its whole category
+    const moveApp = (a, d, own) => {
+        a.ox += d[0] * own; a.oy += d[1] * own;
+        a.cat.x += d[0] * (1 - own); a.cat.y += d[1] * (1 - own);
+    };
+    const ROUNDS = 500, SETTLE = 160;
+    let overlaps = 0;
+    for (let t = 0; t < ROUNDS; t++) {
+        const pull = t < SETTLE ? 0.04 * (1 - t / SETTLE) : 0;
+        overlaps = 0;
+        // apps against apps: sweep along x
+        const B = apps.map(a => ({ a: a, b: box(a) }));
+        B.sort((p, q) => p.b[0] - q.b[0]);
+        for (let i = 0; i < B.length; i++) {
+            const A = B[i];
+            for (let j = i + 1; j < B.length && B[j].b[0] < A.b[2] + 12; j++) {
+                if (B[j].b[1] > A.b[3] + 12 || B[j].b[3] < A.b[1] - 12)
+                    continue;           // far apart vertically (boxes from the start of this round)
+                const o = B[j].a, ba = box(A.a), bo = box(o);
+                const d = boxOut(ba, bo);
+                if (!d) continue;
+                overlaps++;
+                const own = A.a.cat === o.cat ? 1 : 0.5;
+                moveApp(A.a, [d[0] / 2, d[1] / 2], own);
+                moveApp(o, [-d[0] / 2, -d[1] / 2], own);
+            }
+        }
+        // apps against categories (circle and name), the centre and the favourites
+        for (const a of apps) {
+            const ax = a.cat.x + a.ox, ay = a.cat.y + a.oy;
+            for (const c of cats) {
+                // too far away to touch this category's circle or name
+                if (Math.abs(ax - c.x) > c.r + a.w + c.lw / 2 + 50 || Math.abs(ay - c.y) > c.r + 80)
+                    continue;
+                let d = circleOut(box(a), c.x, c.y, c.r + 10);
+                if (d) {
+                    overlaps++;
+                    if (c === a.cat) moveApp(a, d, 1);
+                    else { moveApp(a, [d[0] / 2, d[1] / 2], 0.5); c.x -= d[0] / 2; c.y -= d[1] / 2; }
+                }
+                d = boxOut(box(a), labelBox(c, false));
+                if (d) {
+                    overlaps++;
+                    if (c === a.cat) moveApp(a, d, 1);
+                    else { moveApp(a, [d[0] / 2, d[1] / 2], 0.5); c.x -= d[0] / 2; c.y -= d[1] / 2; }
+                }
+            }
+            const d = ellipseOut(box(a), m.cx, m.cy, G.favA, G.favB);
+            if (d) { overlaps++; moveApp(a, d, 0.5); }
+        }
+        // categories against each other: circle with name as one box
+        for (let i = 0; i < cats.length; i++)
+            for (let j = i + 1; j < cats.length; j++) {
+                const c = cats[i], o = cats[j];
+                const bc = [c.x - c.r - 12, c.y - c.r - 12, c.x + c.r + 12, labelBox(c, false)[3]];
+                const bo = [o.x - o.r - 12, o.y - o.r - 12, o.x + o.r + 12, labelBox(o, false)[3]];
+                const d = boxOut(bc, bo);
+                if (!d) continue;
+                overlaps++;
+                c.x += d[0] / 2; c.y += d[1] / 2; o.x -= d[0] / 2; o.y -= d[1] / 2;
+            }
+        // pull back towards the spiral and the categories' places, and stay on screen
+        for (const a of apps) {
+            a.ox += (a.tx - a.ox) * pull;
+            a.oy += (a.ty - a.oy) * pull;
+            sideFor(a, a.ox);
+        }
+        for (const c of cats) {
+            c.x += (c.px - c.x) * pull * 0.25;
+            c.y += (c.py - c.y) * pull * 0.25;
+            const cb = [c.x - c.r - 4, c.y - c.r - 4, c.x + c.r + 4, labelBox(c, false)[3]];
+            if (cb[0] < x0) c.x += x0 - cb[0];
+            if (cb[2] > x1) c.x -= cb[2] - x1;
+            if (cb[1] < y0) c.y += y0 - cb[1];
+            if (cb[3] > y1) c.y -= cb[3] - y1;
+        }
+        for (const a of apps) {
+            const b = box(a);
+            if (b[0] < 20) a.ox += 20 - b[0];
+            if (b[2] > m.width - 20) a.ox -= b[2] - (m.width - 20);
+            if (b[1] < y0 - 20) a.oy += y0 - 20 - b[1];
+            if (b[3] > m.height - 50) a.oy -= b[3] - (m.height - 50);
+        }
+        if (t > SETTLE && overlaps === 0)
+            break;
+    }
+
+    // ---- 3. names in each opened category (alone on screen: only its own parts matter)
+    for (const c of cats) {
+        const A = c.apps;
+        for (const a of A) {
+            a.tfx = a.fx;
+            a.tfy = a.fy;
+            a.fside = a.fx < 0 ? -1 : 1;
+        }
+        const fbox = a => appBox(a.fx, a.fy, a.w, a.fside, G.lineH, true);
+        const circle = c.r + 16, lw = c.lwOpen, lab = [-lw / 2 - 3, c.r + 5, lw / 2 + 3, c.r + 6 + G.catLabelHOpen];
+        for (let t = 0; t < 400; t++) {
+            const pull = t < 120 ? 0.04 * (1 - t / 120) : 0;
+            let hits = 0;
+            for (let i = 0; i < A.length; i++)
+                for (let j = i + 1; j < A.length; j++) {
+                    if (Math.abs(A[i].fy - A[j].fy) > 40 || Math.abs(A[i].fx - A[j].fx) > A[i].w + A[j].w + 60)
+                        continue;
+                    const d = boxOut(fbox(A[i]), fbox(A[j]));
+                    if (!d) continue;
+                    hits++;
+                    A[i].fx += d[0] / 2; A[i].fy += d[1] / 2; A[j].fx -= d[0] / 2; A[j].fy -= d[1] / 2;
+                }
+            for (const a of A) {
+                let d = circleOut(fbox(a), 0, 0, circle);
+                if (d) { hits++; a.fx += d[0]; a.fy += d[1]; }
+                d = boxOut(fbox(a), lab);
+                if (d) { hits++; a.fx += d[0]; a.fy += d[1]; }
+                a.fx += (a.tfx - a.fx) * pull;
+                a.fy += (a.tfy - a.fy) * pull;
+                if (a.fx > 6) a.fside = 1;
+                else if (a.fx < -6) a.fside = -1;
+            }
+            if (t > 120 && hits === 0)
+                break;
+        }
+        const ext = { l: -circle, t: -circle, r: circle, b: lab[3] };
+        for (const a of A) {
+            const b = fbox(a);
+            ext.l = Math.min(ext.l, b[0]); ext.t = Math.min(ext.t, b[1]);
+            ext.r = Math.max(ext.r, b[2]); ext.b = Math.max(ext.b, b[3]);
+        }
+        c.fext = ext;
+    }
+
     WorkerScript.sendMessage({
         serial: m.serial,
         ms: Date.now() - t0,
+        overlaps: overlaps,
         cats: cats.map(c => ({
-            x: c.x, y: c.y,
-            apps: c.apps.map(p => ({ ox: p.x - c.x, oy: p.y - c.y, fx: p.fx, fy: p.fy }))
+            x: c.x, y: c.y, fext: c.fext,
+            apps: c.apps.map(p => ({ ox: p.ox, oy: p.oy, side: p.side, fx: p.fx, fy: p.fy, fside: p.fside }))
         }))
     });
 };

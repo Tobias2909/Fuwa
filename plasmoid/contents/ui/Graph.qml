@@ -89,9 +89,20 @@ Item {
     function setModel(m): void {
         pendingModel = m;
         layoutSerial++;
-        layoutWorker.sendMessage({ serial: layoutSerial, counts: m.cats.map(c => c.apps.length),
-                                   width: worldW, height: worldH, cx: cx, cy: cy });
+        // the layout keeps the names apart, so it gets their sizes (fonts as in the delegates below)
+        layoutWorker.sendMessage({
+            serial: layoutSerial, width: worldW, height: worldH, cx: cx, cy: cy,
+            geo: { lineH: Math.ceil(fmApp.height), catLabelH: Math.ceil(fmCat.height),
+                   catLabelHOpen: Math.ceil(fmCatOpen.height), favA: 350, favB: 215 },
+            cats: m.cats.map(c => ({ r: catRadius(c.apps.length), lw: fmCat.advanceWidth(c.name),
+                                     lwOpen: fmCatOpen.advanceWidth(c.name),
+                                     w: c.apps.map(a => fmApp.advanceWidth(a.name)) }))
+        });
     }
+    FontMetrics { id: fmApp; font.family: g.fontFamily; font.pixelSize: 13 }
+    FontMetrics { id: fmFav; font.family: g.fontFamily; font.pixelSize: 12 }
+    FontMetrics { id: fmCat; font.family: g.fontFamily; font.pixelSize: 20; font.bold: true }
+    FontMetrics { id: fmCatOpen; font.family: g.fontFamily; font.pixelSize: 24; font.bold: true }
 
     WorkerScript {
         id: layoutWorker
@@ -115,11 +126,12 @@ Item {
         for (let i = 0; i < m.cats.length; i++) {
             const mc = m.cats[i], lc = lay.cats[i];
             const c = { kind: 1, entry: mc, x: lc.x, y: lc.y, hx: lc.x, hy: lc.y, vx: 0, vy: 0, q: 5,
-                        r: catRadius(mc.apps.length), apps: [] };
+                        r: catRadius(mc.apps.length), fext: lc.fext, apps: [] };
             s.all.push(c); s.big.push(c); s.cats.push(c); s.clusters.push(c);
             for (let k = 0; k < mc.apps.length; k++) {
                 const l = lc.apps[k];
                 const p = { kind: 2, entry: mc.apps[k], cat: c, ox: l.ox, oy: l.oy, fx: l.fx, fy: l.fy,
+                            side: l.side, fside: l.fside,
                             sx: l.ox, sy: l.oy, x: c.x + l.ox, y: c.y + l.oy, vx: 0, vy: 0, q: 1, awake: false };
                 c.apps.push(p); s.all.push(p); s.apps.push(p); s.dots.push(p);
             }
@@ -128,7 +140,8 @@ Item {
         sim = s;
         createItems();
         applyHighlight();
-        console.log("Fuwa: graph of " + s.apps.length + " apps, " + s.favs.length + " favourites, layout " + lay.ms + " ms");
+        console.log("Fuwa: graph of " + s.apps.length + " apps, " + s.favs.length + " favourites, layout " + lay.ms
+                    + " ms, " + lay.overlaps + " overlaps left");
     }
 
     // Favourites sit on a ring a third of the way from the centre to the categories, each in the
@@ -138,7 +151,7 @@ Item {
         const list = favs.map(f => {
             const c = f.catIdx >= 0 ? s.cats[f.catIdx] : null;
             const t = c ? Math.atan2((c.hy - cy) / 420, (c.hx - cx) / 760) : Math.PI / 2;
-            return { entry: f, target: t, t: t };
+            return { entry: f, target: t, t: t, w: Math.max(44, fmFav.advanceWidth(f.name)) };
         });
         list.sort((p, q) => p.target - q.target);
         const pos = t => [a * Math.cos(t), b * Math.sin(t)];
@@ -147,7 +160,7 @@ Item {
             for (let i = 0; i < list.length; i++) {
                 for (let j = i + 1; j < list.length; j++) {
                     const p = pos(list[i].t), q = pos(list[j].t);
-                    if (Math.abs(p[0] - q[0]) < 112 && Math.abs(p[1] - q[1]) < 66) {
+                    if (Math.abs(p[0] - q[0]) < (list[i].w + list[j].w) / 2 + 12 && Math.abs(p[1] - q[1]) < 66) {
                         let d = list[j].t - list[i].t;
                         while (d > Math.PI) d -= 2 * Math.PI;
                         while (d < -Math.PI) d += 2 * Math.PI;
@@ -471,10 +484,12 @@ Item {
         for (const p of c.apps) { wake(p); p.sx = p.fx; p.sy = p.fy; }
         sim.awakeList = sim.awakeList.filter(p => p.cat !== c);   // the focus path owns these now
         focusCat = c;
-        // zoom onto it, as close as icon level allows while its rings still fit
-        let far = 1;
-        for (const p of c.apps) far = Math.max(far, Math.hypot(p.fx, p.fy));
-        const s = Math.max(fitS * 1.6, Math.min(fitS * 2, 0.42 * Math.min(width, height - 200) / (far + 40)));
+        // zoom onto it as far as its icons and names still fit below the search field
+        const e = c.fext || { l: -300, t: -300, r: 300, b: 300 };
+        const midY = (height + 120) / 2;
+        const fitX = (width / 2 - 30) / Math.max(-e.l, e.r, 1);
+        const fitY = Math.min((midY - 190) / Math.max(-e.t, 1), (height - midY - 50) / Math.max(e.b, 1));
+        const s = Math.max(fitS * 1.1, Math.min(fitS * 2, fitX, fitY));
         goalS = s;
         fitted = false;
         goalX = width / 2 - c.hx * s;
@@ -496,7 +511,10 @@ Item {
         for (const c of sim.cats) {
             c.item.opened = c === focusCat;
             c.item.dimmed = focusCat !== null && c !== focusCat;
-            for (const p of c.apps) p.item.big = c === focusCat;
+            for (const p of c.apps) {
+                p.item.big = c === focusCat;
+                p.item.hushed = focusCat !== null && c !== focusCat;
+            }
         }
         favLayer.dimmed = focusCat !== null;
     }
@@ -556,7 +574,7 @@ Item {
                 property bool dimmed: false
                 x: hubItem.x
                 y: hubItem.y
-                opacity: dimmed ? 0.25 : 1
+                opacity: dimmed ? 0.18 : 1
                 Item { id: favEdgeLayer }
                 Item { id: favOrigin }
             }
@@ -648,7 +666,7 @@ Item {
             readonly property Item labelItem: catLabel
             property alias edges: edgeLayer
             property alias dots: dotLayer
-            opacity: dimmed ? 0.3 : 1
+            opacity: dimmed ? 0.18 : 1
             scale: dimmed ? 0.8 : 1
             Item { id: originItem }
             Item { id: edgeLayer }
@@ -680,6 +698,7 @@ Item {
                 id: catLabel
                 anchors.horizontalCenter: parent.left
                 y: cl.r + 6
+                visible: !cl.dimmed         // behind an opened category its name would cross the opened one's
                 text: cl.label
                 font.family: g.fontFamily
                 font.pixelSize: cl.opened ? 24 : 20
@@ -702,6 +721,10 @@ Item {
             property bool isNew: false
             property bool fav: false             // favourites are always icons
             property bool big: false             // inside the opened category
+            property bool hushed: false          // in a category behind the opened one: no name
+            property int side: 1                 // the name right (1) or left (-1) of the dot
+            property int bigSide: 1              // the same inside the opened category
+            readonly property int nameSide: big ? bigSide : side
             property int lit: 0                  // search: 1 match, -1 no match, 0 no search
             property bool hovered: false
             property bool showDesc: false
@@ -734,7 +757,8 @@ Item {
             }
             Text {
                 id: nameText
-                x: dot.fav ? -implicitWidth / 2 : 9 + (dot.iconSize / 2 - 4) * dot.iconLevel
+                readonly property real gap: 9 + (dot.iconSize / 2 - 4) * dot.iconLevel
+                x: dot.fav ? -implicitWidth / 2 : dot.nameSide > 0 ? gap : -gap - implicitWidth
                 y: dot.fav ? dot.iconSize / 2 + 2 : -9
                 text: dot.label
                 font.family: g.fontFamily
@@ -742,15 +766,17 @@ Item {
                 color: "#ece8f8"
                 style: Text.Outline
                 styleColor: "#0b0b14"
-                opacity: dot.hovered || dot.lit > 0 ? 1
+                opacity: dot.hushed ? 0
+                       : dot.hovered || dot.lit > 0 ? 1
                        : dot.fav ? 0.8
                        : (g.dotNames || dot.iconLevel > 0.3 ? 0.5 + 0.4 * dot.iconLevel : 0)
             }
             Text {
                 visible: dot.showDesc && dot.desc !== ""
-                x: dot.fav ? -width / 2 : nameText.x
+                x: dot.fav ? -width / 2 : dot.nameSide > 0 ? nameText.x : nameText.x + nameText.width - width
                 y: nameText.y + nameText.height
                 width: Math.min(implicitWidth, 300)
+                horizontalAlignment: dot.nameSide < 0 && !dot.fav ? Text.AlignRight : Text.AlignLeft
                 text: dot.desc
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
@@ -781,7 +807,7 @@ Item {
             for (const p of c.apps) {
                 const a = p.entry;
                 p.item = dotComp.createObject(c.item.dots, { label: a.name, desc: a.desc, icon: a.icon, col: e.color,
-                                                              isNew: a.isNew, x: p.sx, y: p.sy });
+                                                              isNew: a.isNew, x: p.sx, y: p.sy, side: p.side, bigSide: p.fside });
                 p.edge = edgeComp.createObject(c.item.edges, { a: c.item.origin, b: p.item, baseHeight: 1, col: e.color, baseOpacity: 0.25 });
             }
         }
