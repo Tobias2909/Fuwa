@@ -5,12 +5,14 @@
 // Lays the graph out once, off the GUI thread. Coordinates are in the graph's world space.
 //
 // 1. The categories start on an ellipse around the centre, each app on a spiral around its
-//    category; a short force simulation pushes the dots apart.
+//    category, handed out A-Z the way the names are read; a short force simulation pushes the
+//    dots apart.
 // 2. The names: every app's name goes on the side of its dot that faces away from its category,
 //    and the dots are moved until no name overlaps another name, a dot, a category (its circle and
 //    its name) or the favourites around the centre. Where two categories' apps collide, the whole
-//    categories move apart.
-// 3. The same for each category opened: bigger icons, its apps on wider rings.
+//    categories move apart. As all that can move dots past each other, each category's spots are
+//    dealt out A-Z again before and after.
+// 3. The same for each category opened: bigger icons, its apps on a wider spiral.
 //
 // In:  { serial, width, height, cx, cy,
 //        geo: { lineH, catLabelH, catLabelHOpen, favA, favB },
@@ -68,6 +70,54 @@ function appBox(x, y, w, side, lineH, open) {
                     : [x - gap - w - 14, top, x + body, bottom];
 }
 
+// The places round a category for its n apps (alphabetical), relative to it, each [x, y, distance]:
+// a spiral outwards from 12 o'clock, handed out the way the names are read, down the right side and
+// then up the left side (by height, not by angle: names stand beside their dots). open: the wider
+// places of an opened category, with its bigger icons.
+function places(n, open) {
+    const s = open ? { r0: 140, ring: 66, arc: 58 } : { r0: 64, ring: 40, arc: 30 };
+    const out = [];
+    let th = 0;
+    for (let k = 0; k < n; k++) {
+        const r = s.r0 + s.ring * th / (2 * Math.PI);
+        out.push([Math.cos(th - Math.PI / 2) * r, Math.sin(th - Math.PI / 2) * r, r]);
+        th += s.arc / r;
+    }
+    const key = p => p[0] >= 0 ? p[1] : 1e6 - p[1];
+    out.sort((p, q) => key(p) - key(q));
+    return out;
+}
+
+// The spots of one category's apps, in the order the names are read: down the right side, then
+// up the left side, left to right within one line. Returns the spots' indices in that order.
+function readingOrder(xs, ys, line) {
+    const side = (idx, down) => {
+        idx.sort((i, j) => down ? ys[i] - ys[j] : ys[j] - ys[i]);
+        const out = [];
+        for (let s = 0; s < idx.length;) {
+            let e = s + 1;
+            while (e < idx.length && Math.abs(ys[idx[e]] - ys[idx[s]]) <= line * 0.7)
+                e++;
+            out.push(...idx.slice(s, e).sort((i, j) => xs[i] - xs[j]));
+            s = e;
+        }
+        return out;
+    };
+    const right = [], left = [];
+    for (let i = 0; i < xs.length; i++)
+        (xs[i] < 0 ? left : right).push(i);
+    return side(right, true).concat(side(left, false));
+}
+
+// Hand the spots the apps of A now stand on out again, A-Z in reading order (A is alphabetical).
+function redeal(A, xk, yk, line) {
+    const xs = A.map(a => a[xk]), ys = A.map(a => a[yk]), o = readingOrder(xs, ys, line);
+    for (let k = 0; k < A.length; k++) {
+        A[k][xk] = xs[o[k]];
+        A[k][yk] = ys[o[k]];
+    }
+}
+
 function sideFor(a, ox) {
     if (ox > 6) a.side = 1;
     else if (ox < -6) a.side = -1;
@@ -94,10 +144,11 @@ WorkerScript.onMessage = function (m) {
         big.push(c);
         cats.push(c);
         springs.push([hub, c, 480, 0.08]);
+        const S = places(mc.w.length, false), F = places(mc.w.length, true);
         for (let k = 0; k < mc.w.length; k++) {
-            const g = k * 2.39996, d = 52 + 18 * Math.sqrt(k + 1), fd = 120 + 40 * Math.sqrt(k + 1);
-            const p = { x: c.x + Math.cos(g) * d, y: c.y + Math.sin(g) * d, vx: 0, vy: 0, q: 1, cat: c, w: mc.w[k],
-                        fx: Math.cos(g) * fd, fy: Math.sin(g) * fd * 0.8 };
+            const d = S[k][2];
+            const p = { x: c.x + S[k][0], y: c.y + S[k][1], vx: 0, vy: 0, q: 1, cat: c, w: mc.w[k],
+                        fx: F[k][0], fy: F[k][1] * 0.8 };
             c.apps.push(p);
             all.push(p);
             springs.push([c, p, d, 0.25]);
@@ -146,8 +197,13 @@ WorkerScript.onMessage = function (m) {
         c.px = c.x;                 // where step 1 put it: a weak pull back keeps the shape
         c.py = c.y;
         for (const a of c.apps) {
-            a.ox = a.tx = a.x - c.x;
-            a.oy = a.ty = a.y - c.y;
+            a.ox = a.x - c.x;
+            a.oy = a.y - c.y;
+        }
+        redeal(c.apps, "ox", "oy", G.lineH);   // step 1 pushed dots past each other
+        for (const a of c.apps) {
+            a.tx = a.ox;
+            a.ty = a.oy;
             a.side = a.ox < 0 ? -1 : 1;
             apps.push(a);
         }
@@ -162,122 +218,151 @@ WorkerScript.onMessage = function (m) {
         a.ox += d[0] * own; a.oy += d[1] * own;
         a.cat.x += d[0] * (1 - own); a.cat.y += d[1] * (1 - own);
     };
-    const ROUNDS = 500, SETTLE = 160;
+    // ROUNDS at most; the first SETTLE of them pull back towards the places
     let overlaps = 0;
-    for (let t = 0; t < ROUNDS; t++) {
-        const pull = t < SETTLE ? 0.04 * (1 - t / SETTLE) : 0;
-        overlaps = 0;
-        // apps against apps: sweep along x
-        const B = apps.map(a => ({ a: a, b: box(a) }));
-        B.sort((p, q) => p.b[0] - q.b[0]);
-        for (let i = 0; i < B.length; i++) {
-            const A = B[i];
-            for (let j = i + 1; j < B.length && B[j].b[0] < A.b[2] + 12; j++) {
-                if (B[j].b[1] > A.b[3] + 12 || B[j].b[3] < A.b[1] - 12)
-                    continue;           // far apart vertically (boxes from the start of this round)
-                const o = B[j].a, ba = box(A.a), bo = box(o);
-                const d = boxOut(ba, bo);
-                if (!d) continue;
-                overlaps++;
-                const own = A.a.cat === o.cat ? 1 : 0.5;
-                moveApp(A.a, [d[0] / 2, d[1] / 2], own);
-                moveApp(o, [-d[0] / 2, -d[1] / 2], own);
+    const settle = (ROUNDS, SETTLE) => {
+        for (let t = 0; t < ROUNDS; t++) {
+            const pull = t < SETTLE ? 0.04 * (1 - t / SETTLE) : 0;
+            overlaps = 0;
+            // apps against apps: sweep along x
+            const B = apps.map(a => ({ a: a, b: box(a) }));
+            B.sort((p, q) => p.b[0] - q.b[0]);
+            for (let i = 0; i < B.length; i++) {
+                const A = B[i];
+                for (let j = i + 1; j < B.length && B[j].b[0] < A.b[2] + 12; j++) {
+                    if (B[j].b[1] > A.b[3] + 12 || B[j].b[3] < A.b[1] - 12)
+                        continue;           // far apart vertically (boxes from the start of this round)
+                    const o = B[j].a, ba = box(A.a), bo = box(o);
+                    const d = boxOut(ba, bo);
+                    if (!d) continue;
+                    overlaps++;
+                    const own = A.a.cat === o.cat ? 1 : 0.5;
+                    moveApp(A.a, [d[0] / 2, d[1] / 2], own);
+                    moveApp(o, [-d[0] / 2, -d[1] / 2], own);
+                }
             }
-        }
-        // apps against categories (circle and name), the centre and the favourites
-        for (const a of apps) {
-            const ax = a.cat.x + a.ox, ay = a.cat.y + a.oy;
+            // apps against categories (circle and name), the centre and the favourites
+            for (const a of apps) {
+                const ax = a.cat.x + a.ox, ay = a.cat.y + a.oy;
+                for (const c of cats) {
+                    // too far away to touch this category's circle or name
+                    if (Math.abs(ax - c.x) > c.r + a.w + c.lw / 2 + 50 || Math.abs(ay - c.y) > c.r + 80)
+                        continue;
+                    let d = circleOut(box(a), c.x, c.y, c.r + 10);
+                    if (d) {
+                        overlaps++;
+                        if (c === a.cat) moveApp(a, d, 1);
+                        else { moveApp(a, [d[0] / 2, d[1] / 2], 0.5); c.x -= d[0] / 2; c.y -= d[1] / 2; }
+                    }
+                    d = boxOut(box(a), labelBox(c, false));
+                    if (d) {
+                        overlaps++;
+                        if (c === a.cat) moveApp(a, d, 1);
+                        else { moveApp(a, [d[0] / 2, d[1] / 2], 0.5); c.x -= d[0] / 2; c.y -= d[1] / 2; }
+                    }
+                }
+                const d = ellipseOut(box(a), m.cx, m.cy, G.favA, G.favB);
+                if (d) { overlaps++; moveApp(a, d, 0.5); }
+            }
+            // categories against each other: circle with name as one box
+            for (let i = 0; i < cats.length; i++)
+                for (let j = i + 1; j < cats.length; j++) {
+                    const c = cats[i], o = cats[j];
+                    const bc = [c.x - c.r - 12, c.y - c.r - 12, c.x + c.r + 12, labelBox(c, false)[3]];
+                    const bo = [o.x - o.r - 12, o.y - o.r - 12, o.x + o.r + 12, labelBox(o, false)[3]];
+                    const d = boxOut(bc, bo);
+                    if (!d) continue;
+                    overlaps++;
+                    c.x += d[0] / 2; c.y += d[1] / 2; o.x -= d[0] / 2; o.y -= d[1] / 2;
+                }
+            // pull back towards the spiral and the categories' places, and stay on screen
+            for (const a of apps) {
+                a.ox += (a.tx - a.ox) * pull;
+                a.oy += (a.ty - a.oy) * pull;
+                sideFor(a, a.ox);
+            }
             for (const c of cats) {
-                // too far away to touch this category's circle or name
-                if (Math.abs(ax - c.x) > c.r + a.w + c.lw / 2 + 50 || Math.abs(ay - c.y) > c.r + 80)
-                    continue;
-                let d = circleOut(box(a), c.x, c.y, c.r + 10);
-                if (d) {
-                    overlaps++;
-                    if (c === a.cat) moveApp(a, d, 1);
-                    else { moveApp(a, [d[0] / 2, d[1] / 2], 0.5); c.x -= d[0] / 2; c.y -= d[1] / 2; }
+                c.x += (c.px - c.x) * pull * 0.25;
+                c.y += (c.py - c.y) * pull * 0.25;
+                // its circle and name inside x0..x1, y0..y1 and its apps' names on screen: the whole
+                // category moves, as names pushed back one by one jam against the edge
+                const cb = [c.x - c.r - 4, c.y - c.r - 4, c.x + c.r + 4, labelBox(c, false)[3]];
+                const lo = [x0 - cb[0], y0 - cb[1]], hi = [x1 - cb[2], y1 - cb[3]];
+                for (const a of c.apps) {
+                    const b = box(a);
+                    lo[0] = Math.max(lo[0], 20 - b[0]);
+                    lo[1] = Math.max(lo[1], y0 - 20 - b[1]);
+                    hi[0] = Math.min(hi[0], m.width - 20 - b[2]);
+                    hi[1] = Math.min(hi[1], m.height - 50 - b[3]);
                 }
-                d = boxOut(box(a), labelBox(c, false));
-                if (d) {
-                    overlaps++;
-                    if (c === a.cat) moveApp(a, d, 1);
-                    else { moveApp(a, [d[0] / 2, d[1] / 2], 0.5); c.x -= d[0] / 2; c.y -= d[1] / 2; }
-                }
+                const shift = k => lo[k] > hi[k] ? (lo[k] + hi[k]) / 2 : Math.max(lo[k], Math.min(hi[k], 0));
+                c.x += shift(0);
+                c.y += shift(1);
             }
-            const d = ellipseOut(box(a), m.cx, m.cy, G.favA, G.favB);
-            if (d) { overlaps++; moveApp(a, d, 0.5); }
-        }
-        // categories against each other: circle with name as one box
-        for (let i = 0; i < cats.length; i++)
-            for (let j = i + 1; j < cats.length; j++) {
-                const c = cats[i], o = cats[j];
-                const bc = [c.x - c.r - 12, c.y - c.r - 12, c.x + c.r + 12, labelBox(c, false)[3]];
-                const bo = [o.x - o.r - 12, o.y - o.r - 12, o.x + o.r + 12, labelBox(o, false)[3]];
-                const d = boxOut(bc, bo);
-                if (!d) continue;
-                overlaps++;
-                c.x += d[0] / 2; c.y += d[1] / 2; o.x -= d[0] / 2; o.y -= d[1] / 2;
+            for (const a of apps) {         // only for a category too big for the screen
+                const b = box(a);
+                if (b[0] < 20) a.ox += 20 - b[0];
+                if (b[2] > m.width - 20) a.ox -= b[2] - (m.width - 20);
+                if (b[1] < y0 - 20) a.oy += y0 - 20 - b[1];
+                if (b[3] > m.height - 50) a.oy -= b[3] - (m.height - 50);
             }
-        // pull back towards the spiral and the categories' places, and stay on screen
+            if (t > SETTLE && overlaps === 0)
+                break;
+        }
+    };
+    settle(500, 160);
+    for (let r = 0; r < 2; r++) {   // the passes moved dots past each other: deal the spots out again
+        for (const c of cats)
+            redeal(c.apps, "ox", "oy", G.lineH);
         for (const a of apps) {
-            a.ox += (a.tx - a.ox) * pull;
-            a.oy += (a.ty - a.oy) * pull;
-            sideFor(a, a.ox);
+            a.tx = a.ox;
+            a.ty = a.oy;
+            a.side = a.ox < 0 ? -1 : 1;
         }
-        for (const c of cats) {
-            c.x += (c.px - c.x) * pull * 0.25;
-            c.y += (c.py - c.y) * pull * 0.25;
-            const cb = [c.x - c.r - 4, c.y - c.r - 4, c.x + c.r + 4, labelBox(c, false)[3]];
-            if (cb[0] < x0) c.x += x0 - cb[0];
-            if (cb[2] > x1) c.x -= cb[2] - x1;
-            if (cb[1] < y0) c.y += y0 - cb[1];
-            if (cb[3] > y1) c.y -= cb[3] - y1;
-        }
-        for (const a of apps) {
-            const b = box(a);
-            if (b[0] < 20) a.ox += 20 - b[0];
-            if (b[2] > m.width - 20) a.ox -= b[2] - (m.width - 20);
-            if (b[1] < y0 - 20) a.oy += y0 - 20 - b[1];
-            if (b[3] > m.height - 50) a.oy -= b[3] - (m.height - 50);
-        }
-        if (t > SETTLE && overlaps === 0)
-            break;
+        settle(300, 0);
     }
 
     // ---- 3. names in each opened category (alone on screen: only its own parts matter)
     for (const c of cats) {
         const A = c.apps;
-        for (const a of A) {
-            a.tfx = a.fx;
-            a.tfy = a.fy;
-            a.fside = a.fx < 0 ? -1 : 1;
-        }
         const fbox = a => appBox(a.fx, a.fy, a.w, a.fside, G.lineH, true);
         const circle = c.r + 16, lw = c.lwOpen, lab = [-lw / 2 - 3, c.r + 5, lw / 2 + 3, c.r + 6 + G.catLabelHOpen];
-        for (let t = 0; t < 400; t++) {
-            const pull = t < 120 ? 0.04 * (1 - t / 120) : 0;
-            let hits = 0;
-            for (let i = 0; i < A.length; i++)
-                for (let j = i + 1; j < A.length; j++) {
-                    if (Math.abs(A[i].fy - A[j].fy) > 40 || Math.abs(A[i].fx - A[j].fx) > A[i].w + A[j].w + 60)
-                        continue;
-                    const d = boxOut(fbox(A[i]), fbox(A[j]));
-                    if (!d) continue;
-                    hits++;
-                    A[i].fx += d[0] / 2; A[i].fy += d[1] / 2; A[j].fx -= d[0] / 2; A[j].fy -= d[1] / 2;
-                }
+        const resolve = (rounds, pullRounds) => {
             for (const a of A) {
-                let d = circleOut(fbox(a), 0, 0, circle);
-                if (d) { hits++; a.fx += d[0]; a.fy += d[1]; }
-                d = boxOut(fbox(a), lab);
-                if (d) { hits++; a.fx += d[0]; a.fy += d[1]; }
-                a.fx += (a.tfx - a.fx) * pull;
-                a.fy += (a.tfy - a.fy) * pull;
-                if (a.fx > 6) a.fside = 1;
-                else if (a.fx < -6) a.fside = -1;
+                a.tfx = a.fx;
+                a.tfy = a.fy;
+                a.fside = a.fx < 0 ? -1 : 1;
             }
-            if (t > 120 && hits === 0)
-                break;
+            for (let t = 0; t < rounds; t++) {
+                const pull = t < pullRounds ? 0.04 * (1 - t / pullRounds) : 0;
+                let hits = 0;
+                for (let i = 0; i < A.length; i++)
+                    for (let j = i + 1; j < A.length; j++) {
+                        if (Math.abs(A[i].fy - A[j].fy) > 40 || Math.abs(A[i].fx - A[j].fx) > A[i].w + A[j].w + 60)
+                            continue;
+                        const d = boxOut(fbox(A[i]), fbox(A[j]));
+                        if (!d) continue;
+                        hits++;
+                        A[i].fx += d[0] / 2; A[i].fy += d[1] / 2; A[j].fx -= d[0] / 2; A[j].fy -= d[1] / 2;
+                    }
+                for (const a of A) {
+                    let d = circleOut(fbox(a), 0, 0, circle);
+                    if (d) { hits++; a.fx += d[0]; a.fy += d[1]; }
+                    d = boxOut(fbox(a), lab);
+                    if (d) { hits++; a.fx += d[0]; a.fy += d[1]; }
+                    a.fx += (a.tfx - a.fx) * pull;
+                    a.fy += (a.tfy - a.fy) * pull;
+                    if (a.fx > 6) a.fside = 1;
+                    else if (a.fx < -6) a.fside = -1;
+                }
+                if (t > pullRounds && hits === 0)
+                    break;
+            }
+        };
+        resolve(400, 120);
+        for (let r = 0; r < 2; r++) {
+            redeal(A, "fx", "fy", G.lineH);
+            resolve(200, 0);
         }
         const ext = { l: -circle, t: -circle, r: circle, b: lab[3] };
         for (const a of A) {
