@@ -1,0 +1,147 @@
+# Fuwa design
+
+Fuwa replaces the Plasma application launcher (Kickoff) for everyday use. Meta opens a full-screen
+graph: the user in the centre, the app categories around it, every app as a dot around its category.
+Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays installed and reachable.
+
+## Opening and closing
+
+- Meta opens Fuwa on the screen the mouse pointer is on. Meta again closes it.
+- Fuwa stays loaded in the background so it opens instantly. The graph layout is cached on disk and
+  recalculated only when apps are installed or removed.
+- The opening burst takes about 250 ms. Typing and clicking work immediately, also while it plays.
+- Fuwa closes on: Meta, starting something, a click on empty space in the overview, switching to another
+  window. Esc first clears the search or zooms out; the next Esc closes.
+- Every opening starts fresh: overview, empty search.
+
+## The graph
+
+- **Centre:** the user's avatar and name. Click: user account settings.
+- **Categories:** the groups of KDE's own application menu (Development, Games, Graphics, Internet,
+  Multimedia, Office, Settings, System, Utilities, Education, Lost & Found). Hiding or moving an app with
+  KDE's menu editor changes Fuwa and Kickoff alike. Each category node shows the category icon, its name
+  underneath, in its category colour.
+- **Apps:** small dots around their category, with faint names in the overview. System Settings pages are
+  not dots; search finds them.
+- **Favourites:** the same list as Kickoff's (KDE stores it; changing it in either changes both). They sit
+  on a ring a third of the way from the centre to the categories, each in the direction of its own
+  category. Where several want the same spot they slide along the ring, packed closely. Shown as plain app
+  icons (40 px) with a small name. A favourite is not shown a second time in its category.
+- **Lines:** every line has the colour of the category it belongs to: centre to category, centre to
+  favourite, category to app. Category colours are spread around the colour wheel so no two look alike.
+- **Newly installed apps** glow softly until they are started for the first time.
+- **Hover:** the name brightens at once; after about half a second a short description appears under it.
+
+## Physics
+
+- WAKE-UP physics only: a moving dot gets its own spring; dots within 350 px of the dragged node also
+  push each other. Settled dots sleep and cost nothing. Favourites take part like any dot.
+- Whatever is dragged springs back to its place when let go. The layout is never changed by dragging.
+- The numbers overlay of the prototype stays available behind a hidden debug key.
+
+## Zoom
+
+- The mouse wheel zooms toward the pointer. Zooming out stops when the whole graph fits (the opening
+  view); zooming in stops at about 3x.
+- From about 1.5x the dots fade into app icons, fully icons with larger names at about 2x. The fade
+  follows the zoom level, not a timer, so it reverses smoothly when zooming back out.
+- Clicking a category zooms smoothly onto it, ending at icon level, its apps spread into rings. The
+  category in the middle of the screen gets full physics among its apps. Neighbouring categories stay
+  visible at the edges as smaller, faded icons.
+- While zoomed in, dragging empty space pans; clicking empty space zooms out.
+
+## Search
+
+- Typing anywhere goes into the search field. The search is KDE's own (the one behind Kickoff and
+  KRunner), with the user's KRunner plugin settings: apps, System Settings pages, calculator, units,
+  files, and so on.
+- While typing, a result list replaces the recent row under the search field. Each row shows icon, name
+  and, on the right, the category with its colour dot. The first result is highlighted and opens with
+  Enter; arrow keys move through the list.
+- At the same time the graph dims; matching dots and favourites glow with larger names. The view does not
+  move.
+
+## Keyboard
+
+- Any letter goes into the search (see above).
+- Without a search, the arrow keys move a highlight to the nearest dot in that direction. Enter starts
+  the highlighted app, or zooms onto the highlighted category.
+- Esc as described under "Opening and closing".
+
+## Top of the screen
+
+- Search field in the middle, with the placeholder "find an app or setting, or type 2+2".
+- Below it the recent row: the 8 most recently used apps from KDE's usage history, newest first, leaving
+  out apps pinned to any task manager and favourites. Fewer remain, the row is shorter.
+- Top-left: a faint classic-menu button with the launcher's panel icon. It closes Fuwa and opens Kickoff
+  exactly as a click on its panel icon would.
+- Top-right: one faint power button. It opens a list: Lock, Sleep, Restart, Shut down, then Log out,
+  Switch user, Hibernate. Restart, shut down and log out go through KDE's own confirmation screen.
+- No line of key hints, except the first time Fuwa opens; the settings can show it again.
+
+## Menus
+
+- Right-click an app or favourite: add to or remove from favourites; the app's own actions (four, the rest
+  behind "N more"); Pin to Task Manager, Add to Desktop, Add to Panel; Edit Application, Uninstall or
+  Manage. Drawn in Fuwa's own style.
+- Dropping a dot onto the centre adds it to the favourites. Removing a favourite only through the menu.
+- Right-click a category: "Edit in menu editor" (KDE's menu editor, where categories really live).
+- Right-click empty space: a small Fuwa menu with "Settings…".
+- Apps cannot be dragged out of Fuwa onto the desktop or panel; the menu covers that.
+
+## Look
+
+- Background: the current wallpaper of that screen, blurred and darkened (never the windows behind).
+  Supported: a single picture, a slideshow's current picture, and the day/night wallpaper plugin with its
+  fixed switch times. Anything else: a plain dark gradient. The picture is checked each time Fuwa opens.
+- Font: KDE's fixed-width font.
+- Accent colour for the controls (highlights, menus, borders, search line, glow around the centre): KDE's
+  accent colour by default, or Fuwa's own blue-violet. Category colours never change.
+- Animations follow KDE's global animation speed.
+
+## Settings
+
+KDE's normal settings window for widgets, opened from the right-click menu on empty space:
+
+1. Show the key hints again.
+2. Number of recent apps (0 hides the row).
+3. Background darkness.
+4. Names on small dots in the overview, on or off.
+5. Accent colour: KDE accent (default) or Fuwa blue.
+
+## Kickoff stays reachable, and the failsafe
+
+- Kickoff stays on the panel untouched: its panel icon and its own shortcut still open it, and Fuwa's
+  classic-menu button opens it too. Meta is the only thing that changes.
+- Fuwa itself has no panel icon. It lives invisibly in the panel.
+- If Fuwa fails to load, Meta opens Kickoff.
+- At every login a check looks for a missing or broken Fuwa; if it finds one, it points Meta back to
+  Kickoff and shows a notification. The uninstall script points Meta back to Kickoff as well.
+
+## Requirements
+
+- No CPU or GPU use while closed, and none while open and nothing moves.
+- Dragging stays within the frame budget of a 165 Hz screen.
+- Fuwa's own text is English only and will not be translated. Everything that comes from KDE (app names,
+  search results, menu entries) follows the system language.
+
+## Not part of Fuwa
+
+- Places, drives and recent files (Kickoff's second tab): Fuwa is not a file manager. Files are still
+  found by search.
+- An alphabetical "All Applications" list: the graph shows every app and search finds any.
+- Packaging (AUR, KDE Store). Fuwa is installed and updated with a script from this repository.
+
+## Project
+
+- Install, update (`git pull` and the script again) and uninstall by script.
+- The prototype stays in `prototype/` as the measuring tool for the physics cost.
+- License GPL-2.0-or-later, because code from KDE's own launchers will be reused.
+
+## To find out first, before building on it
+
+- How Meta can be pointed at Fuwa, and back, on the current Plasma.
+- Whether a panel widget can take no space at all.
+- Whether Qt Quick inside the Plasma shell runs at the screen's refresh rate: a native-Wayland Qt Quick
+  test window was held at 60 fps on a 165 Hz screen, while the same test through XWayland ran at 165.
+- How the widget reads the wallpaper of the screen it opens on.
