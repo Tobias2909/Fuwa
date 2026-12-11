@@ -892,7 +892,7 @@ Item {
 
         onPressed: m => {
             px = m.x; py = m.y; startX = g.goalX; startY = g.goalY; moved = false;
-            if (m.button === Qt.RightButton) return;
+            if (m.button === Qt.RightButton) { panning = g.zoomed; return; }   // the right button never pulls dots
             picked = g.pick(m.x, m.y);
             if (!picked) { panning = g.zoomed; return; }
             const s = g.sim;
@@ -907,7 +907,7 @@ Item {
                 picked.x = w[0]; picked.y = w[1];
                 if (picked.kind === 2 && picked.cat === g.focusCat) { /* focus path moves it */ }
                 g.kick();
-            } else if (panning && (pressedButtons & Qt.LeftButton)) {
+            } else if (panning && (pressedButtons & (Qt.LeftButton | Qt.RightButton))) {
                 g.goalX = startX + m.x - px;
                 g.goalY = startY + m.y - py;
                 g.viewTau = 25;
@@ -920,6 +920,8 @@ Item {
         onExited: g.setHover(null)
         onReleased: m => {
             if (m.button === Qt.RightButton) {
+                panning = false;
+                if (moved) return;      // that was a drag, not a click
                 const n = g.pick(m.x, m.y);
                 if (n && (n.kind === 2 || n.kind === 3)) g.contextRequested(n.entry, m.x, m.y);
                 else if (n && n.kind === 1) g.categoryContextRequested(n.entry, m.x, m.y);
