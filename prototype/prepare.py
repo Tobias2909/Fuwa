@@ -8,6 +8,7 @@ import getpass
 import json
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -68,17 +69,76 @@ def collect_apps():
             for k, v in groups.items() if v]
 
 
-def find_wallpaper():
-    """First existing image named in Plasma's desktop config (plain or day/night wallpaper)."""
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+DESKTOP_PLUGINS = {"org.kde.plasma.folder", "org.kde.desktopcontainment"}
+# switch times of the day/night wallpaper plugin when its config leaves them at the default
+DAYNIGHT_DEFAULTS = [("Dawn", "06:00"), ("EarlyMorning", "07:30"), ("Day", "09:00"),
+                     ("Evening", "18:00"), ("Dusk", "20:00"), ("Night", "22:00")]
+
+
+def read_kde_config(path):
+    """KDE config file as {"[Section][Sub]": {key: value}}; '[$e]'-style key flags are dropped."""
+    sections, cur = {}, None
+    for line in path.read_text(errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            cur = sections.setdefault(line, {})
+        elif cur is not None and "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            cur[k.split("[")[0].strip()] = v.strip()
+    return sections
+
+
+def image_file(value):
+    if not value:
+        return None
+    p = Path(value.removeprefix("file://"))
+    if p.is_dir():  # a wallpaper package: its largest picture
+        pics = [f for f in (p / "contents").rglob("*") if f.suffix.lower() in IMAGE_EXT]
+        return max(pics, key=lambda f: f.stat().st_size, default=None)
+    return p if p.is_file() and p.suffix.lower() in IMAGE_EXT else None
+
+
+def daynight_key(cfg, now):
+    """Which picture the day/night wallpaper shows now in its fixed-times mode (TimingMode=1)."""
+    minutes = now.hour * 60 + now.minute
+    slot = "Night"  # before dawn and after night
+    try:
+        for name, default in DAYNIGHT_DEFAULTS:
+            h, m = (cfg.get(f"{name}Time") or default).split(":")[:2]
+            if minutes >= int(h) * 60 + int(m):
+                slot = name
+    except ValueError:
+        slot = "Day"
+    return f"{slot}Image"
+
+
+def find_wallpaper(now=None):
+    """The picture on the desktop of Plasma's first screen right now.
+
+    Only real desktops count: Plasma also keeps the settings of desktops that no longer exist.
+    The day/night wallpaper follows its fixed switch times; in its sun-position mode the day
+    picture is used.
+    """
     rc = Path.home() / ".config/plasma-org.kde.plasma.desktop-appletsrc"
     if not rc.exists():
         return None
-    for line in rc.read_text(errors="replace").splitlines():
-        m = re.match(r"(Image|DayImage)=(.+)", line.strip())
-        if m:
-            p = Path(m.group(2).removeprefix("file://"))
-            if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
-                return p
+    conf = read_kde_config(rc)
+    desktops = []
+    for name, keys in conf.items():
+        m = re.fullmatch(r"\[Containments\]\[(\d+)\]", name)
+        screen = keys.get("lastScreen", "-1")
+        if m and keys.get("plugin") in DESKTOP_PLUGINS and screen.isdigit():
+            desktops.append((int(screen), m.group(1), keys.get("wallpaperplugin", "org.kde.image")))
+    for _, cid, plugin in sorted(desktops):
+        cfg = conf.get(f"[Containments][{cid}][Wallpaper][{plugin}][General]", {})
+        if plugin == "org.kde.plasma.dynamicwallpaper":
+            key = daynight_key(cfg, now or datetime.now()) if cfg.get("TimingMode") == "1" else "DayImage"
+            pic = image_file(cfg.get(key)) or image_file(cfg.get("DayImage"))
+        else:
+            pic = image_file(cfg.get("Image"))
+        if pic:
+            return pic
     return None
 
 
@@ -101,10 +161,12 @@ def main():
     (CACHE / "data.json").write_text(json.dumps({"user": user, "cats": cats}, indent=1))
 
     wall = find_wallpaper()
-    if wall:
+    stamp = CACHE / "bg.source"
+    if wall and (not (CACHE / "bg.png").exists() or not stamp.exists() or stamp.read_text() != str(wall)):
         # cheap blur: shrink hard, scale back up smoothly
         img = QImage(str(wall)).scaled(160, 90, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
         img.scaled(2560, 1440, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation).save(str(CACHE / "bg.png"))
+        stamp.write_text(str(wall))
 
     avatar = find_avatar(user)
     if avatar:
@@ -121,7 +183,7 @@ def main():
         out.save(str(CACHE / "avatar.png"))
 
     dots = sum(len(c["apps"]) for c in cats)
-    print(f"{len(cats)} categories, {dots} dots, wallpaper: {'yes' if wall else 'no'}, avatar: {'yes' if avatar else 'no'}")
+    print(f"{len(cats)} categories, {dots} dots, wallpaper: {wall.name if wall else 'none'}, avatar: {'yes' if avatar else 'no'}")
 
 
 if __name__ == "__main__":

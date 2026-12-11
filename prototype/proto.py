@@ -45,8 +45,8 @@ class Host(QObject):
         return time.perf_counter() * 1000.0
 
 
-if not (CACHE / "data.json").exists():
-    subprocess.run([sys.executable, "-I", str(HERE / "prepare.py")], check=True)
+# refresh apps and wallpaper on every start (the day/night wallpaper changes over the day)
+subprocess.run([sys.executable, "-I", str(HERE / "prepare.py")], check=True)
 
 app = QGuiApplication(sys.argv)
 host = Host()
