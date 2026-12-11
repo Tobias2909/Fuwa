@@ -57,6 +57,9 @@ Item {
     // dots turn into icons between 1.5x and 2x
     readonly property real iconT: Math.max(0, Math.min(1, (zoomRel - 1.5) / 0.5))
     readonly property bool zoomed: goalS > fitS * 1.01
+    // The view shows the whole graph (no zoom by the user). A new screen size then fits it again;
+    // "zoomed" can not tell, because the fitted scale itself changes with the size.
+    property bool fitted: true
 
     // ---- state
     property var sim: null
@@ -393,6 +396,7 @@ Item {
 
     // ------------------------------------------------------------------ view
     function fitGoal(): void {
+        fitted = true;
         goalS = fitS;
         goalX = (width - worldW * fitS) / 2;
         goalY = (height - worldH * fitS) / 2;
@@ -406,6 +410,7 @@ Item {
         const s = Math.max(fitS, Math.min(fitS * 3, goalS * factor));
         const wx = (mx - goalX) / goalS, wy = (my - goalY) / goalS;
         goalS = s; goalX = mx - wx * s; goalY = my - wy * s;
+        fitted = false;
         viewTau = 70;
         clampGoal();
         if (focusCat && goalS < fitS * 1.3) closeCategory(false);
@@ -417,8 +422,8 @@ Item {
         fitGoal();
         kick();
     }
-    onWidthChanged: if (!zoomed) { fitGoal(); viewS = goalS; viewX = goalX; viewY = goalY; }
-    onHeightChanged: if (!zoomed) { fitGoal(); viewS = goalS; viewX = goalX; viewY = goalY; }
+    onWidthChanged: if (fitted) { fitGoal(); viewS = goalS; viewX = goalX; viewY = goalY; }
+    onHeightChanged: if (fitted) { fitGoal(); viewS = goalS; viewX = goalX; viewY = goalY; }
 
     // ------------------------------------------------------------------ opening and resetting
     function prepareOpen(): void {
@@ -471,6 +476,7 @@ Item {
         for (const p of c.apps) far = Math.max(far, Math.hypot(p.fx, p.fy));
         const s = Math.max(fitS * 1.6, Math.min(fitS * 2, 0.42 * Math.min(width, height - 200) / (far + 40)));
         goalS = s;
+        fitted = false;
         goalX = width / 2 - c.hx * s;
         goalY = (height + 120) / 2 - c.hy * s;
         viewTau = 110;
@@ -499,7 +505,18 @@ Item {
     onHighlightChanged: applyHighlight()
     function applyHighlight(): void {
         if (!sim) return;
-        for (const p of sim.dots) p.item.lit = highlight === null ? 0 : (highlight[p.entry.id] ? 1 : -1);
+        const on = highlight !== null;
+        for (const p of sim.dots) p.item.lit = !on ? 0 : (highlight[p.entry.id] ? 1 : -1);
+        // the path from the centre: centre → category → app, and centre → favourite
+        for (const c of sim.cats) {
+            let any = false;
+            for (const p of c.apps) {
+                p.edge.lit = p.item.lit;
+                if (p.item.lit > 0) any = true;
+            }
+            c.edge.lit = !on ? 0 : (any ? 1 : -1);
+        }
+        for (const f of sim.favs) f.edge.lit = f.item.lit;
     }
 
     // ------------------------------------------------------------------ hover
@@ -531,7 +548,7 @@ Item {
 
             Item {
                 id: hubEdgeLayer
-                opacity: (g.focusCat ? 0.15 : 1) * (g.highlight !== null ? 0.3 : 1)
+                opacity: g.focusCat ? 0.15 : 1
             }
             Item { id: clusterLayer }
             Item {
@@ -540,7 +557,7 @@ Item {
                 x: hubItem.x
                 y: hubItem.y
                 opacity: dimmed ? 0.25 : 1
-                Item { id: favEdgeLayer; opacity: g.highlight !== null ? 0.3 : 1 }
+                Item { id: favEdgeLayer }
                 Item { id: favOrigin }
             }
         }
@@ -589,14 +606,31 @@ Item {
     Component {
         id: edgeComp
         Rectangle {     // a line from item a to item b, both in this line's coordinate space
+            id: edge
             property Item a
             property Item b
+            property color col
+            property real baseOpacity: 0.5
+            property real baseHeight: 1
+            property int lit: 0                  // search: 1 leads to a match, -1 does not, 0 no search
             x: a.x
             y: a.y - height / 2
             width: Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
+            height: lit > 0 ? baseHeight * 2 + 0.5 : baseHeight
             rotation: Math.atan2(b.y - a.y, b.x - a.x) * 57.29578
             transformOrigin: Item.Left
             antialiasing: true
+            color: lit > 0 ? Qt.lighter(col, 1.35) : col
+            opacity: lit > 0 ? 0.95 : lit < 0 ? baseOpacity * 0.3 : baseOpacity
+            Rectangle {     // soft glow around a lit line
+                visible: edge.lit > 0
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                height: parent.height * 4 + 4
+                radius: height / 2
+                color: edge.col
+                opacity: 0.22
+            }
         }
     }
 
@@ -611,12 +645,13 @@ Item {
             property bool opened: false
             property bool dimmed: false
             readonly property Item origin: originItem
+            readonly property Item labelItem: catLabel
             property alias edges: edgeLayer
             property alias dots: dotLayer
             opacity: dimmed ? 0.3 : 1
             scale: dimmed ? 0.8 : 1
             Item { id: originItem }
-            Item { id: edgeLayer; opacity: g.highlight !== null ? 0.3 : 1 }
+            Item { id: edgeLayer }
             Item { id: dotLayer }
             Repeater {
                 model: 3
@@ -642,6 +677,7 @@ Item {
                 source: cl.icon
             }
             Text {
+                id: catLabel
                 anchors.horizontalCenter: parent.left
                 y: cl.r + 6
                 text: cl.label
@@ -671,6 +707,7 @@ Item {
             property bool showDesc: false
             readonly property real iconLevel: fav || big ? 1 : g.iconT
             readonly property real iconSize: fav ? 40 : 30
+            readonly property Item nameItem: nameText
             opacity: lit < 0 ? 0.16 : 1
             z: hovered ? 2 : 0
 
@@ -740,19 +777,19 @@ Item {
         for (const c of s.cats) {
             const e = c.entry;
             c.item = clusterComp.createObject(clusterLayer, { label: e.name, icon: e.icon, col: e.color, r: c.r, x: c.x, y: c.y });
-            edgeComp.createObject(hubEdgeLayer, { a: hubItem, b: c.item, height: 2, color: e.color, opacity: 0.55 });
+            c.edge = edgeComp.createObject(hubEdgeLayer, { a: hubItem, b: c.item, baseHeight: 2, col: e.color, baseOpacity: 0.55 });
             for (const p of c.apps) {
                 const a = p.entry;
                 p.item = dotComp.createObject(c.item.dots, { label: a.name, desc: a.desc, icon: a.icon, col: e.color,
                                                               isNew: a.isNew, x: p.sx, y: p.sy });
-                edgeComp.createObject(c.item.edges, { a: c.item.origin, b: p.item, height: 1, color: e.color, opacity: 0.25 });
+                p.edge = edgeComp.createObject(c.item.edges, { a: c.item.origin, b: p.item, baseHeight: 1, col: e.color, baseOpacity: 0.25 });
             }
         }
         for (const f of s.favs) {
             const e = f.entry;
             f.item = dotComp.createObject(favLayer, { label: e.name, desc: e.desc, icon: e.icon, col: e.color,
                                                        fav: true, x: f.sx, y: f.sy });
-            edgeComp.createObject(favEdgeLayer, { a: favOrigin, b: f.item, height: 1.5, color: e.color, opacity: 0.45 });
+            f.edge = edgeComp.createObject(favEdgeLayer, { a: favOrigin, b: f.item, baseHeight: 1.5, col: e.color, baseOpacity: 0.45 });
         }
         s.awakeList = [];
     }
@@ -771,19 +808,44 @@ Item {
             if (d < c.r + 6 && d < bd) { best = c; bd = d; }
         }
         if (best) return best;
+        // A dot is hit on its drawn size first; its wider click zone around that comes after the
+        // names, so a name passing close to another dot still opens its own app.
         const iconR = 8 + 12 * iconT;
+        let loose = null, ld = 1e9;
         for (const p of s.apps) {
             if (focusCat && p.cat !== focusCat) continue;
             const d = Math.hypot(wx - (p.cat.item.x + p.item.x), wy - (p.cat.item.y + p.item.y));
+            const drawn = p.item.big ? 22 : p.item.iconLevel > 0.5 ? 15 : 6;
             const r = p.item.big ? 22 : iconR;
-            if (d < r && d < bd) { best = p; bd = d; }
+            if (d < drawn && d < bd) { best = p; bd = d; }
+            else if (d < r && d < ld) { loose = p; ld = d; }
         }
         if (!focusCat)
             for (const f of s.favs) {
                 const d = Math.hypot(wx - (hubItem.x + f.item.x), wy - (hubItem.y + f.item.y));
-                if (d < 26 && d < bd) { best = f; bd = d; }
+                if (d < 21 && d < bd) { best = f; bd = d; }
+                else if (d < 26 && d < ld) { loose = f; ld = d; }
             }
-        return best;
+        if (best) return best;
+        // No dot under the pointer: a visible name counts as its dot. Where names overlap, the one
+        // drawn on top wins, so the walk follows the drawing order: a category's app names, then
+        // its own name, category after category, then the favourites.
+        for (const c of s.cats) {
+            if (focusCat && c !== focusCat) continue;
+            for (const p of c.apps)
+                if (onLabel(p.item.nameItem, wx - (c.item.x + p.item.x), wy - (c.item.y + p.item.y))) best = p;
+            if (onLabel(c.item.labelItem, wx - c.item.x, wy - c.item.y)) best = c;
+        }
+        if (!focusCat)
+            for (const f of s.favs)
+                if (onLabel(f.item.nameItem, wx - (hubItem.x + f.item.x), wy - (hubItem.y + f.item.y))) best = f;
+        return best || loose;
+    }
+    // Is (lx, ly), relative to a dot, on that dot's visible name?
+    function onLabel(t, lx, ly): bool {
+        if (!t || t.opacity < 0.05 || !t.visible) return false;
+        const pad = 3;
+        return lx >= t.x - pad && lx <= t.x + t.width + pad && ly >= t.y - pad && ly <= t.y + t.height + pad;
     }
 
     MouseArea {
