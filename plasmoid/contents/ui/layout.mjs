@@ -73,7 +73,8 @@ function appBox(x, y, w, side, lineH, open) {
 // The places round a category for its n apps (alphabetical), relative to it, each [x, y, distance]:
 // a spiral outwards from 12 o'clock, handed out the way the names are read, down the right side and
 // then up the left side (by height, not by angle: names stand beside their dots). open: the wider
-// places of an opened category, with its bigger icons.
+// places of an opened category, with its bigger icons; where its spiral would go round a second
+// time, outside the first, it gets one wider round instead, the neighbours as far apart.
 function places(n, open) {
     const s = open ? { r0: 140, ring: 66, arc: 58 } : { r0: 64, ring: 40, arc: 30 };
     const out = [];
@@ -82,6 +83,13 @@ function places(n, open) {
         const r = s.r0 + s.ring * th / (2 * Math.PI);
         out.push([Math.cos(th - Math.PI / 2) * r, Math.sin(th - Math.PI / 2) * r, r]);
         th += s.arc / r;
+    }
+    if (open && th > 2 * Math.PI) {
+        const R = n * s.arc / (2 * Math.PI);
+        for (let k = 0; k < n; k++) {
+            const a = -Math.PI / 2 + k * 2 * Math.PI / n;
+            out[k] = [Math.cos(a) * R, Math.sin(a) * R, R];
+        }
     }
     const key = p => p[0] >= 0 ? p[1] : 1e6 - p[1];
     out.sort((p, q) => key(p) - key(q));
