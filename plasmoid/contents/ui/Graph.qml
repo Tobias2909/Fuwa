@@ -634,20 +634,21 @@ Item {
             x: a.x
             y: a.y - height / 2
             width: Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
-            height: lit > 0 ? baseHeight * 2 + 0.5 : baseHeight
+            // a lit line stays a hairline: a little thicker and brighter, with a faint halo
+            height: lit > 0 ? baseHeight + 0.4 : baseHeight
             rotation: Math.atan2(b.y - a.y, b.x - a.x) * 57.29578
             transformOrigin: Item.Left
             antialiasing: true
-            color: lit > 0 ? Qt.lighter(col, 1.35) : col
-            opacity: lit > 0 ? 0.95 : lit < 0 ? baseOpacity * 0.3 : baseOpacity
-            Rectangle {     // soft glow around a lit line
+            color: lit > 0 ? Qt.lighter(col, 1.12) : col
+            opacity: lit > 0 ? 0.9 : lit < 0 ? baseOpacity * 0.22 : baseOpacity
+            Rectangle {     // the halo
                 visible: edge.lit > 0
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width
-                height: parent.height * 4 + 4
+                height: parent.height * 3 + 3
                 radius: height / 2
                 color: edge.col
-                opacity: 0.22
+                opacity: 0.07
             }
         }
     }
