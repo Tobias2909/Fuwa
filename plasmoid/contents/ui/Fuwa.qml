@@ -24,18 +24,23 @@ Item {
 
     readonly property bool devMode: Qt.application.name !== "plasmashell"
     readonly property color fuwaBlue: "#8b6cf0"
-    readonly property color accent: Plasmoid.configuration.accentMode === 1 ? fuwaBlue : Kirigami.Theme.highlightColor
+    // KDE's accent colour as chosen in System Settings, read from kdeglobals through the shell
+    // (see shellScript). The theme colours seen from the panel are those of a window that is never
+    // active, and the inactive colours can differ from the accent.
+    property color kdeAccent: fuwaBlue
+    readonly property color accent: Plasmoid.configuration.accentMode === 1 ? fuwaBlue : kdeAccent
     readonly property string fontFamily: Kirigami.Theme.fixedWidthFont.family
     readonly property real speed: Kirigami.Units.longDuration / 200
     readonly property bool searching: searchField.text !== ""
 
     // ------------------------------------------------------------------ open and close
     function toggle(): void {
-        if (win.visible) close();
+        if (win.visible && !closing) close("shortcut");
         else open();
     }
 
     function open(): void {
+        if (closing) { cancelClose(); return; }
         dbusCall("org.kde.KWin", "/KWin", "org.kde.KWin", "activeOutputName", [], name => {
             const screens = Qt.application.screens;
             const scr = screens.find(s => s.name === String(name)) || screens[0];
@@ -60,21 +65,98 @@ Item {
         win.width = scr.width;
         win.height = scr.height;
         graph.prepareOpen();
+        // Not 0: the scene graph skips fully transparent items and would only prepare them on the
+        // next frame. The fade starts once the first frame is on screen (startOpening).
+        shown = 0.003;
+        awaitingFirstFrame = true;
+        openT0 = Date.now();
+        firstFrameGuard.restart();
         win.grabbing = true;
         win.show();
         win.requestActivate();
         searchField.forceActiveFocus();
-        graph.playOpening();
         if (devMode) devShot.restart();
     }
 
-    function close(): void {
-        if (!win.visible) return;
-        win.hide();
-        searchField.text = "";
+    // 0 = hidden, 1 = shown. The whole window fades with it and the wallpaper blurs in. Opening
+    // and closing keep their own length whatever KDE's animation speed is, so they stay visible.
+    property real shown: 0
+    property bool closing: false
+    property var shownTween: null
+    property bool awaitingFirstFrame: false
+    property real openT0: 0
+    property real animT0: 0
+    property real firstFrameMs: 0
+    property int openFrames: -1             // frames counted during the opening, -1 = not counting
+
+    function fadeTo(target, ms, done): void {
+        graph.cancelTween(shownTween);
+        shownTween = graph.tween(shown, target, ms, graph.outCubic, v => shown = v, () => {
+            shownTween = null;
+            if (done) done();
+        }, true);
+    }
+
+    function startOpening(): void {
+        awaitingFirstFrame = false;
+        firstFrameGuard.stop();
+        firstFrameMs = Date.now() - openT0;
+        animT0 = Date.now();
+        openFrames = 0;
+        graph.playOpening();
+        fadeTo(1, 180, () => {
+            console.log("Fuwa: opened; first frame after " + firstFrameMs + " ms, then " + openFrames
+                        + " frames in " + (Date.now() - animT0) + " ms, accent " + accent);
+            openFrames = -1;
+        });
+    }
+
+    // if the first frame never reports back, open anyway rather than stay invisible
+    Timer {
+        id: firstFrameGuard
+        interval: 300
+        onTriggered: if (fuwa.awaitingFirstFrame) fuwa.startOpening()
+    }
+    Connections {
+        target: win
+        enabled: fuwa.awaitingFirstFrame || fuwa.openFrames >= 0
+        function onFrameSwapped(): void {
+            if (fuwa.awaitingFirstFrame) fuwa.startOpening();
+            else fuwa.openFrames++;
+        }
+    }
+
+    function close(why): void {
+        if (!win.visible || closing) return;
+        console.log("Fuwa: closing (" + (why || "launch") + ")");
+        closing = true;
+        awaitingFirstFrame = false;
+        firstFrameGuard.stop();
+        openFrames = -1;
         ctxMenu.close();
         powerMenu.open = false;
         if (hintsVisible) Plasmoid.configuration.hintsSeen = true;
+        graph.playClosing();
+        fadeTo(0, 140, () => Qt.callLater(finishClose));
+    }
+
+    function finishClose(): void {
+        if (!closing) return;
+        closing = false;
+        win.hide();
+        graph.halt();
+        shown = 0;
+        searchField.text = "";
+    }
+
+    // Meta pressed again while fading out: fade back in
+    function cancelClose(): void {
+        closing = false;
+        win.grabbing = true;
+        win.requestActivate();
+        searchField.forceActiveFocus();
+        graph.playReopening();
+        fadeTo(1, 140);
     }
 
     // Esc: menus first, then the search, then the zoom, then Fuwa itself
@@ -83,7 +165,7 @@ Item {
         else if (powerMenu.open) powerMenu.open = false;
         else if (searching) searchField.text = "";
         else if (graph.zoomed || graph.focusCat) graph.zoomOut();
-        else close();
+        else close("Esc");
     }
 
     // ------------------------------------------------------------------ D-Bus
@@ -114,7 +196,10 @@ Item {
     property url wallpaper: ""
 
     readonly property string shellScript: [
-        'var out = { desktops: [], kickoffIcon: "", launchers: [] };',
+        'var out = { desktops: [], kickoffIcon: "", launchers: [], accent: "" };',
+        'var kg = ConfigFile("kdeglobals");',
+        'kg.group = "General"; out.accent = String(kg.readEntry("AccentColor") || "");',
+        'if (!out.accent) { kg.group = "Colors:Window"; out.accent = String(kg.readEntry("DecorationFocus") || ""); }',
         'var ds = desktops();',
         'for (var i = 0; i < ds.length; i++) {',
         '  var d = ds[i], g = screenGeometry(d.screen);',
@@ -145,9 +230,18 @@ Item {
                 console.warn("Fuwa: unexpected answer from the shell: " + e);
                 return;
             }
+            const c = parseColor(shellInfo.accent || "");
+            if (c) kdeAccent = c;
             pickWallpaper();
             rebuildRecent();
         });
+    }
+
+    // "233,58,154" or "#e93a9a"
+    function parseColor(s) {
+        const m = /^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(s);
+        if (m) return Qt.rgba(m[1] / 255, m[2] / 255, m[3] / 255, 1);
+        return /^#[0-9a-fA-F]{6}$/.test(s) ? s : null;
     }
 
     function pickWallpaper(): void {
@@ -493,7 +587,7 @@ Item {
         id: win
         title: "Fuwa"
         flags: Qt.FramelessWindowHint
-        color: "#0b0b14"
+        color: "transparent"
         visible: false
         LayerShell.Window.scope: "fuwa"
         LayerShell.Window.layer: LayerShell.Window.LayerOverlay
@@ -503,18 +597,30 @@ Item {
         // Exclusive only until it has the keyboard; then on-demand, so a click on another window
         // takes the keyboard away and Fuwa closes.
         property bool grabbing: true
-        LayerShell.Window.keyboardInteractivity: grabbing ? LayerShell.Window.KeyboardInteractivityExclusive
-                                                          : LayerShell.Window.KeyboardInteractivityOnDemand
+        LayerShell.Window.keyboardInteractivity: fuwa.closing ? LayerShell.Window.KeyboardInteractivityNone
+                                                 : grabbing ? LayerShell.Window.KeyboardInteractivityExclusive
+                                                            : LayerShell.Window.KeyboardInteractivityOnDemand
         LayerShell.Window.activateOnShow: true
         onActiveChanged: {
-            if (fuwa.devMode) console.warn("Fuwa: window active " + active);
+            console.log("Fuwa: window active " + active + " (visible " + visible + ", grabbing " + grabbing + ", closing " + fuwa.closing + ")");
             if (active) grabbing = false;
-            else if (visible && !grabbing) fuwa.close();
+            else if (visible && !grabbing) fuwa.close("lost the keyboard");
         }
 
         Item {
             id: content
             anchors.fill: parent
+            opacity: fuwa.shown
+
+            // while fading out, clicks and the wheel do nothing
+            MouseArea {
+                anchors.fill: parent
+                z: 1000
+                visible: fuwa.closing
+                acceptedButtons: Qt.AllButtons
+                hoverEnabled: true
+                onWheel: w => w.accepted = true
+            }
 
             // background: the wallpaper of this screen, blurred and darkened
             Rectangle {
@@ -538,7 +644,7 @@ Item {
                 source: wallImg
                 visible: wallImg.status === Image.Ready
                 blurEnabled: true
-                blur: 1.0
+                blur: 0.2 + 0.8 * fuwa.shown
                 blurMax: 48
                 autoPaddingEnabled: false
             }
@@ -563,7 +669,7 @@ Item {
                 onContextRequested: (e, x, y) => fuwa.appMenu(e, x, y)
                 onCategoryContextRequested: (e, x, y) => fuwa.categoryMenu(e, x, y)
                 onEmptyContextRequested: (x, y) => fuwa.emptyMenu(x, y)
-                onCloseRequested: fuwa.close()
+                onCloseRequested: fuwa.close("click on empty space")
                 onHubClicked: { fuwa.close(); KCM.KCMLauncher.openSystemSettings("kcm_users"); }
             }
 
@@ -594,6 +700,8 @@ Item {
                 height: 46
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 34
+
+                WheelStop {}
 
                 TextInput {
                     id: searchField
@@ -644,6 +752,10 @@ Item {
             }
 
             // ---- under the search field: recent apps, or the results while typing
+            WheelStop {
+                anchors.fill: recentRow
+                visible: recentRow.visible
+            }
             Row {
                 id: recentRow
                 visible: !fuwa.searching && fuwa.recentList.length > 0
@@ -698,6 +810,9 @@ Item {
                 opacity: 0.96
                 border.color: Qt.rgba(fuwa.accent.r, fuwa.accent.g, fuwa.accent.b, 0.4)
                 border.width: 1
+
+                // takes the wheel when the list is already at its end, or too short to scroll
+                WheelStop {}
 
                 ListView {
                     id: results
@@ -788,6 +903,7 @@ Item {
                 opacity: 0.97
                 border.color: Qt.rgba(fuwa.accent.r, fuwa.accent.g, fuwa.accent.b, 0.4)
                 border.width: 1
+                WheelStop {}
                 Column {
                     id: powerCol
                     x: 6; y: 6
@@ -816,6 +932,7 @@ Item {
                 visible: ctxMenu.visible
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onPressed: ctxMenu.close()
+                onWheel: w => w.accepted = true
             }
             Rectangle {
                 id: ctxMenu

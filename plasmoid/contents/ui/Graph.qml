@@ -351,23 +351,31 @@ Item {
     }
 
     // tweens: { t0, dur, from, to, ease, set }
-    function tween(from, to, dur, ease, set): void {
-        const d = dur * speed;
-        if (d <= 0) { set(to); return; }
-        tweens.push({ t0: Date.now(), dur: d, from: from, to: to, ease: ease, set: set });
+    // unscaled: the duration ignores KDE's animation speed (only "animations off" makes it instant)
+    function tween(from, to, dur, ease, set, done, unscaled) {
+        const d = unscaled ? (speed > 0 ? dur : 0) : dur * speed;
+        if (d <= 0) { set(to); if (done) done(); return null; }
+        const tw = { t0: Date.now(), dur: d, from: from, to: to, ease: ease, set: set, done: done };
+        tweens.push(tw);
         set(from);
         kick();
+        return tw;
+    }
+    function cancelTween(tw): void {
+        if (tw) tweens = tweens.filter(x => x !== tw);
     }
     function runTweens(t): bool {
         if (!tweens.length) return false;
-        const left = [];
+        const left = [], finished = [];
         for (const tw of tweens) {
             const u = Math.min(1, (t - tw.t0) / tw.dur);
             tw.set(tw.from + (tw.to - tw.from) * tw.ease(u));
             if (u < 1) left.push(tw);
+            else if (tw.done) finished.push(tw.done);
         }
         tweens = left;
-        return left.length > 0;
+        for (const done of finished) done();     // after the list is updated: a callback may add tweens
+        return tweens.length > 0;
     }
     function outCubic(u) { return 1 - Math.pow(1 - u, 3); }
     function outBack(u) { const c = 1.2, c3 = c + 1; return 1 + c3 * Math.pow(u - 1, 3) + c * Math.pow(u - 1, 2); }
@@ -427,9 +435,28 @@ Item {
         setHover(null);
         fitGoal();
         viewS = goalS; viewX = goalX; viewY = goalY;
+        burstS = 0.05; burstO = 0.07;
     }
+    property var burstTween: null
     function playOpening(): void {
-        tween(0.05, 1, 250, outBack, v => { burstS = v; burstO = Math.min(1, v * 1.4); });
+        cancelTween(burstTween);
+        burstTween = tween(0.05, 1, 250, outBack, v => { burstS = v; burstO = Math.min(1, v * 1.4); }, null, true);
+    }
+    function playClosing(): void {
+        cancelTween(burstTween);
+        burstTween = tween(burstS, 0.94, 140, outCubic, v => burstS = v, null, true);
+    }
+    function playReopening(): void {
+        cancelTween(burstTween);
+        burstO = 1;
+        burstTween = tween(burstS, 1, 140, outCubic, v => burstS = v, null, true);
+    }
+    // hidden: drop running tweens and stop the frame loop
+    function halt(): void {
+        tweens = [];
+        burstTween = null;
+        hot = false;
+        looping = false;
     }
 
     // ------------------------------------------------------------------ opening a category
