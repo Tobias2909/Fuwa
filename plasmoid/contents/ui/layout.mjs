@@ -76,6 +76,8 @@ function appBox(x, y, w, side, lineH, open) {
 // then up the left side (by height, not by angle: names stand beside their dots). open: the wider
 // places of an opened category, with its bigger icons: with RING_MIN apps or more they close a ring
 // round it, as small as the spiral's start, wider where they would stand closer than its spacing.
+// The ring starts half a step past 12 o'clock: A just right of the top and Z just left of it, their
+// names pointing away from each other.
 function places(n, open) {
     const s = open ? { r0: 140, ring: 66, arc: 58 } : { r0: 64, ring: 40, arc: 30 };
     const out = [];
@@ -88,7 +90,7 @@ function places(n, open) {
     if (open && n >= RING_MIN) {
         const R = Math.max(s.r0, n * s.arc / (2 * Math.PI));
         for (let k = 0; k < n; k++) {
-            const a = -Math.PI / 2 + k * 2 * Math.PI / n;
+            const a = -Math.PI / 2 + (k + 0.5) * 2 * Math.PI / n;
             out[k] = [Math.cos(a) * R, Math.sin(a) * R, R];
         }
     }
@@ -118,9 +120,17 @@ function readingOrder(xs, ys, line) {
     return side(right, true).concat(side(left, false));
 }
 
-// Hand the spots the apps of A now stand on out again, A-Z in reading order (A is alphabetical).
-function redeal(A, xk, yk, line) {
-    const xs = A.map(a => a[xk]), ys = A.map(a => a[yk]), o = readingOrder(xs, ys, line);
+// The spots of a ring, clockwise from 12 o'clock: the way a ring is read.
+function clockOrder(xs, ys) {
+    const clock = i => (Math.atan2(xs[i], -ys[i]) + 2 * Math.PI) % (2 * Math.PI);
+    return xs.map((x, i) => i).sort((i, j) => clock(i) - clock(j));
+}
+
+// Hand the spots the apps of A now stand on out again, A-Z in reading order (A is alphabetical);
+// ring: round it clockwise instead.
+function redeal(A, xk, yk, line, ring) {
+    const xs = A.map(a => a[xk]), ys = A.map(a => a[yk]);
+    const o = ring ? clockOrder(xs, ys) : readingOrder(xs, ys, line);
     for (let k = 0; k < A.length; k++) {
         A[k][xk] = xs[o[k]];
         A[k][yk] = ys[o[k]];
@@ -370,7 +380,7 @@ WorkerScript.onMessage = function (m) {
         };
         resolve(400, 120);
         for (let r = 0; r < 2; r++) {
-            redeal(A, "fx", "fy", G.lineH);
+            redeal(A, "fx", "fy", G.lineH, A.length >= RING_MIN);
             resolve(200, 0);
         }
         const ext = { l: -circle, t: -circle, r: circle, b: lab[3] };
