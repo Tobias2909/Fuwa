@@ -24,6 +24,7 @@
 //      the opened category reaches, names included.
 
 const GAP = 3;
+const RING_MIN = 10;        // fewer apps would stand too far apart on a ring: they keep the spiral
 
 // how far box a has to move to clear box b (along the shorter way), or null
 function boxOut(a, b) {
@@ -73,8 +74,8 @@ function appBox(x, y, w, side, lineH, open) {
 // The places round a category for its n apps (alphabetical), relative to it, each [x, y, distance]:
 // a spiral outwards from 12 o'clock, handed out the way the names are read, down the right side and
 // then up the left side (by height, not by angle: names stand beside their dots). open: the wider
-// places of an opened category, with its bigger icons; where its spiral would go round a second
-// time, outside the first, it gets one wider round instead, the neighbours as far apart.
+// places of an opened category, with its bigger icons: with RING_MIN apps or more they close a ring
+// round it, as small as the spiral's start, wider where they would stand closer than its spacing.
 function places(n, open) {
     const s = open ? { r0: 140, ring: 66, arc: 58 } : { r0: 64, ring: 40, arc: 30 };
     const out = [];
@@ -84,8 +85,8 @@ function places(n, open) {
         out.push([Math.cos(th - Math.PI / 2) * r, Math.sin(th - Math.PI / 2) * r, r]);
         th += s.arc / r;
     }
-    if (open && th > 2 * Math.PI) {
-        const R = n * s.arc / (2 * Math.PI);
+    if (open && n >= RING_MIN) {
+        const R = Math.max(s.r0, n * s.arc / (2 * Math.PI));
         for (let k = 0; k < n; k++) {
             const a = -Math.PI / 2 + k * 2 * Math.PI / n;
             out[k] = [Math.cos(a) * R, Math.sin(a) * R, R];
