@@ -59,6 +59,8 @@ Item {
     readonly property real zoomRel: fitS > 0 ? viewS / fitS : 1
     // dots turn into icons between 1.5x and 2x
     readonly property real iconT: Math.max(0, Math.min(1, (zoomRel - 1.5) / 0.5))
+    // the size of an app's icon in the overview (full size 30, see build)
+    property real overviewIcon: 30
     readonly property bool zoomed: goalS > fitS * 1.01
     // The view shows the whole graph (no zoom by the user). A new screen size then fits it again;
     // "zoomed" can not tell, because the fitted scale itself changes with the size.
@@ -149,6 +151,18 @@ Item {
             const n = favNode(sp, hub);
             hub.apps.push(n); s.favs.push(n); s.dots.push(n);
         }
+        // In the overview the apps sit closer than in an opened category, too close in a ring for
+        // full-size icons. Every overview icon gets the room the tightest two neighbours leave (two
+        // squares touch when they are nearer than their size both across and down), less 2 px and at
+        // most the full 30: so no icon ever covers another, and a hover never re-stacks them.
+        let room = 32;
+        for (const c of s.cats)
+            for (let i = 0; i < c.apps.length; i++)
+                for (let j = i + 1; j < c.apps.length; j++) {
+                    const a = c.apps[i], b = c.apps[j];
+                    room = Math.min(room, Math.max(Math.abs(a.ox - b.ox), Math.abs(a.oy - b.oy)));
+                }
+        overviewIcon = Math.max(12, Math.floor(room - 2));
         sim = s;
         createItems();
         applyHighlight();
@@ -645,7 +659,7 @@ Item {
     // ------------------------------------------------------------------ opening and resetting
     function prepareOpen(): void {
         finishMorphs();
-        settleHover();
+        settleFades();
         tweens = [];
         if (sim) {
             if (focusCat) closeCategory(false);
@@ -657,7 +671,7 @@ Item {
             hot = false;
         }
         setHover(null);
-        settleHover();
+        settleFades();
         fitGoal();
         viewS = goalS; viewX = goalX; viewY = goalY;
         burstS = 0.05; burstO = 0.07;
@@ -679,7 +693,7 @@ Item {
     // hidden: drop running tweens and stop the frame loop
     function halt(): void {
         finishMorphs();
-        settleHover();
+        settleFades();
         tweens = [];
         burstTween = null;
         hot = false;
@@ -769,13 +783,21 @@ Item {
             it.hoverTween = null;
             if (!on && isDot) it.showDesc = false;
         }, true);
-        if (it.hoverTween) it.hoverTween.hover = true;
+        if (it.hoverTween) it.hoverTween.settle = true;
     }
-    // the hover fades jump to their end: before the tweens are dropped, and before items are rebuilt
-    function settleHover(): void {
-        const fades = tweens.filter(tw => tw.hover);
+    // An app's icon grows to full size while its category opens, and back to the overview's size
+    // (overviewIcon) while it closes.
+    function growIcon(it): void {
+        cancelTween(it.bigTween);
+        it.bigTween = tween(it.bigT, it.big ? 1 : 0, 300, outCubic, v => it.bigT = v, () => it.bigTween = null, true);
+        if (it.bigTween) it.bigTween.settle = true;
+    }
+    // the hover fades and icon growths jump to their end: before the tweens are dropped, and before
+    // items are rebuilt (else one would stay half done)
+    function settleFades(): void {
+        const fades = tweens.filter(tw => tw.settle);
         if (!fades.length) return;
-        tweens = tweens.filter(tw => !tw.hover);
+        tweens = tweens.filter(tw => !tw.settle);
         for (const tw of fades) { tw.set(tw.to); if (tw.done) tw.done(); }
     }
     Timer {
@@ -786,7 +808,7 @@ Item {
             if (!it) return;
             it.showDesc = true;
             const tw = g.tween(0, 1, 180, g.outCubic, v => it.descT = v, null, true);
-            if (tw) tw.hover = true;
+            if (tw) tw.settle = true;
         }
     }
 
@@ -1034,14 +1056,21 @@ Item {
             property real fade: 1                // 0..1 while it comes or goes
             property bool warm: false            // being drawn once unseen (see drawIconsSoon)
             readonly property real iconLevel: fav || big ? 1 : g.iconT
-            readonly property real iconSize: fav ? 40 : 30
+            // The icon's picture is always made at full size (twice 40 or 30, sharp when zoomed in) and
+            // only scaled, so a change of size never reloads it. In the overview an app's icon covers
+            // the room its neighbours leave (g.overviewIcon); it grows to full size when its category opens.
+            readonly property real iconFull: fav ? 40 : 30
+            property real bigT: 0                // 0..1 while it grows inside the opened category
+            property var bigTween: null
+            readonly property real iconSize: fav ? 40 : g.overviewIcon + (30 - g.overviewIcon) * bigT
+            onBigChanged: g.growIcon(dot)
             readonly property Item nameItem: nameText
             opacity: fade * (lit < 0 ? 0.16 + 0.84 * hoverT : 1)
             z: hovered ? 2 : hoverT > 0 ? 1 : 0
 
             Rectangle {     // glow: search match or newly installed
                 visible: dot.lit > 0 || dot.isNew
-                readonly property real gr: dot.iconLevel > 0.5 ? dot.iconSize * 0.75 : 14
+                readonly property real gr: dot.iconLevel > 0.5 ? Math.max(14, dot.iconSize * 0.75) : 14
                 x: -gr; y: -gr; width: gr * 2; height: gr * 2; radius: gr
                 color: dot.lit > 0 ? g.accent : dot.col
                 opacity: dot.lit > 0 ? 0.35 : 0.22
@@ -1071,9 +1100,9 @@ Item {
             }
             Kirigami.Icon {
                 visible: dot.iconLevel > 0.01 || dot.warm
-                width: dot.iconSize * 2; height: width
+                width: dot.iconFull * 2; height: width
                 x: -width / 2; y: -height / 2
-                scale: 0.5
+                scale: dot.iconSize / width
                 opacity: dot.iconLevel > 0.01 ? dot.iconLevel : 0.004
                 source: dot.icon
             }
@@ -1114,7 +1143,7 @@ Item {
 
     function destroyItems(): void {
         lightHover(hoverNode, false);
-        settleHover();
+        settleFades();
         for (const layer of [hubEdgeLayer, clusterLayer, favEdgeLayer]) {
             for (const ch of layer.children) ch.destroy();
         }
@@ -1167,22 +1196,28 @@ Item {
         }
         if (best) return best;
         // A dot is hit on its drawn size first; its wider click zone around that comes after the
-        // names, so a name passing close to another dot still opens its own app.
+        // names, so a name passing close to another dot still opens its own app. Where drawn dots
+        // overlap, the one drawn on top wins: the hovered one, else the later one (dots are drawn in
+        // A-Z order, category after category, the favourites last). In the click zones the hovered
+        // dot wins too, else the nearest. So the hover moves on only when the pointer reaches the
+        // next icon, and a nudge of the mouse between two cannot swap them back and forth.
         const iconR = 8 + 12 * iconT;
         let loose = null, ld = 1e9;
-        for (const p of s.apps) {
-            if (focusCat && p.cat !== focusCat) continue;
-            const d = Math.hypot(wx - (p.cat.item.x + p.item.x), wy - (p.cat.item.y + p.item.y));
-            const drawn = p.item.big ? 22 : p.item.iconLevel > 0.5 ? 15 : 6;
-            const r = p.item.big ? 22 : iconR;
-            if (d < drawn && d < bd) { best = p; bd = d; }
-            else if (d < r && d < ld) { loose = p; ld = d; }
+        for (const c of s.cats) {
+            if (focusCat && c !== focusCat) continue;
+            for (const p of c.apps) {
+                const d = Math.hypot(wx - (c.item.x + p.item.x), wy - (c.item.y + p.item.y));
+                const drawn = p.item.big ? 22 : p.item.iconLevel > 0.5 ? p.item.iconSize / 2 : 6;
+                const r = p.item.big ? 22 : iconR;
+                if (d < drawn) { if (!best || best !== hoverNode) best = p; }
+                else if (d < r && (p === hoverNode || ((!loose || loose !== hoverNode) && d < ld))) { loose = p; ld = d; }
+            }
         }
         if (!focusCat)
             for (const f of s.favs) {
                 const d = Math.hypot(wx - (hubItem.x + f.item.x), wy - (hubItem.y + f.item.y));
-                if (d < 21 && d < bd) { best = f; bd = d; }
-                else if (d < 26 && d < ld) { loose = f; ld = d; }
+                if (d < 21) { if (!best || best !== hoverNode) best = f; }
+                else if (d < 26 && (f === hoverNode || ((!loose || loose !== hoverNode) && d < ld))) { loose = f; ld = d; }
             }
         if (best) return best;
         // No dot under the pointer: a visible name counts as its dot. Where names overlap, the one
