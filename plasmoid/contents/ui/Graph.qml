@@ -971,6 +971,13 @@ Item {
         f.edge = edgeComp.createObject(favEdgeLayer, { a: favOrigin, b: f.item, baseHeight: 1.5, col: e.color, baseOpacity: 0.45 });
     }
 
+    // the entry of the app or favourite with this storage id, or null
+    function entryFor(id) {
+        if (!sim || !id) return null;
+        const n = sim.dots.find(p => p.entry.id === id);
+        return n ? n.entry : null;
+    }
+
     // ------------------------------------------------------------------ mouse
     function toWorld(mx, my) { return [(mx - viewX) / viewS, (my - viewY) / viewS]; }
 

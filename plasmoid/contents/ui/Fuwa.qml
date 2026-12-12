@@ -568,9 +568,18 @@ Item {
             items.push({ text: "Remove from favourites", icon: "bookmark-remove", run: () => { showCentre(); favs.removeFavorite(fid); } });
         else if (fid)
             items.push({ text: "Add to favourites", icon: "bookmark-new", run: () => { showCentre(); favs.addFavorite(fid, -1); } });
-        for (const a of rest) items.push(toItem(a));
+        for (const a of rest) {
+            if (a.type === "separator" && (!items.length || items[items.length - 1].separator)) continue;   // never two in a row
+            items.push(toItem(a));
+        }
         while (items.length && items[items.length - 1].separator) items.pop();
-        ctxMenu.show(items, x, y);
+        if (items.length) ctxMenu.show(items, x, y);
+    }
+    // A search result that is an app in the graph gets the very menu of its dot or favourite;
+    // anything else (a settings page, a file, ...) the actions the search gives it.
+    function resultMenu(row, m, x, y): void {
+        const e = graph.entryFor(storageId(m.favoriteId));
+        appMenu(e || { kind: "result", row: row, obj: { model: m } }, x, y);
     }
     function categoryMenu(e, x, y): void {
         ctxMenu.show([{ text: "Edit in menu editor", icon: "kmenuedit", run: () => { close(); processRunner.runMenuEditor(); } }], x, y);
@@ -850,7 +859,16 @@ Item {
                         width: ListView.view.width
                         height: 48
                         hoverEnabled: true
-                        onClicked: { results.currentIndex = index; results.activate(); }
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onClicked: m => {
+                            results.currentIndex = index;
+                            if (m.button === Qt.RightButton) {
+                                const p = mapToItem(content, m.x, m.y);
+                                fuwa.resultMenu(index, model, p.x, p.y);
+                            } else {
+                                results.activate();
+                            }
+                        }
                         onContainsMouseChanged: if (containsMouse) results.currentIndex = index
                         Rectangle {
                             anchors.fill: parent

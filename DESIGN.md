@@ -65,6 +65,8 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
   Enter; arrow keys move through the list.
 - At the same time the graph dims; matching dots and favourites glow with larger names. The view does not
   move.
+- Right-clicking a result that is an app opens the same menu as right-clicking its dot or favourite.
+  Other results (settings pages, files) show the actions the search gives them.
 
 ## Keyboard
 
