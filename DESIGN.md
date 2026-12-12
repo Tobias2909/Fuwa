@@ -58,7 +58,7 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
 - WAKE-UP physics only: a moving dot gets its own spring; dots within 350 px of the dragged node also
   push each other. Settled dots sleep and cost nothing. Favourites take part like any dot.
 - Whatever is dragged springs back to its place when let go. The layout is never changed by dragging.
-- The numbers overlay of the prototype stays available behind a hidden debug key.
+- A numbers overlay (frames, physics cost) stays available behind a hidden debug key (F12).
 
 ## Zoom
 
@@ -168,7 +168,8 @@ KDE's normal settings window for widgets, opened from the right-click menu on em
 ## Project
 
 - Install, update (`git pull` and the script again) and uninstall by script.
-- The prototype stays in `prototype/` as the measuring tool for the physics cost.
+- `tools/layout_check.py` checks the layout offline: overlaps, A-Z order and time. The first prototype
+  (a test of the look and the physics cost) is in the git history before 1.0.
 - License GPL-2.0-or-later, because code from KDE's own launchers will be reused.
 
 ## How it fits into Plasma (checked on Plasma 6.8)
