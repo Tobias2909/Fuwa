@@ -27,6 +27,9 @@ PLUGIN = "io.github.tobias2909.fuwa"
 REPO = Path(__file__).resolve().parent
 PACKAGE_SRC = REPO / "plasmoid"
 PACKAGE_DST = Path.home() / ".local/share/plasma/plasmoids" / PLUGIN
+# Fuwa's icon (metadata.json names it), where KDE looks for the icons of installed apps
+ICON_SRC = REPO / "icons" / f"{PLUGIN}.svg"
+ICON_DST = Path.home() / ".local/share/icons/hicolor/scalable/apps" / f"{PLUGIN}.svg"
 HOME_DIR = Path.home() / ".local/share/fuwa"           # copy of this script for the login check
 STATE = HOME_DIR / "classic-launchers.json"             # the launchers Fuwa replaced
 AUTOSTART = Path.home() / ".config/autostart/fuwa-check.desktop"
@@ -271,6 +274,8 @@ def install():
     updating = PACKAGE_DST.exists()
     # only what the shell logs from here on counts: older lines can be from a Fuwa that was missing
     started = time.strftime("%Y-%m-%d %H:%M:%S")
+    ICON_DST.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ICON_SRC, ICON_DST)
     run("kpackagetool6", "-t", "Plasma/Applet", "-u" if updating else "-i", str(PACKAGE_SRC))
     if updating:
         restart_shell()
@@ -308,6 +313,7 @@ def uninstall():
     if PACKAGE_DST.exists():
         run("kpackagetool6", "-t", "Plasma/Applet", "-r", PLUGIN)
     AUTOSTART.unlink(missing_ok=True)
+    ICON_DST.unlink(missing_ok=True)
     shutil.rmtree(HOME_DIR, ignore_errors=True)
     print("Fuwa removed; the classic launcher is back in the panel.")
 

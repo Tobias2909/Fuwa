@@ -3,7 +3,7 @@
     "KPlugin": {
         "Category": "Application Launchers",
         "Description": "Application launcher that shows your apps as a graph",
-        "Icon": "distribute-graph",
+        "Icon": "io.github.tobias2909.fuwa",
         "Id": "io.github.tobias2909.fuwa",
         "License": "GPL-2.0-or-later",
         "Name": "Fuwa",

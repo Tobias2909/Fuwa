@@ -1,4 +1,4 @@
-# Fuwa
+<h1><img src="icons/io.github.tobias2909.fuwa.svg" width="40" height="40" align="absmiddle" alt=""> Fuwa</h1>
 
 Fuwa is an app launcher for KDE Plasma that shows your apps as a graph. Press
 Meta and they spread out around you, grouped into the categories of your app

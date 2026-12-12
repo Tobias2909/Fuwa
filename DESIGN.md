@@ -175,6 +175,9 @@ panel icon:
 ## Project
 
 - Install, update (`git pull` and the script again) and uninstall by script.
+- Fuwa's icon (`icons/io.github.tobias2909.fuwa.svg`): the centre and six category nodes in Fuwa's colours on
+  its dark background. The install script puts it where KDE looks for app icons, so it shows in
+  "Show Alternatives…", "Add Widgets" and the About page. The panel icon is a separate setting.
 - `tools/layout_check.py` checks the layout offline: overlaps, A-Z order and time. The first prototype
   (a test of the look and the physics cost) is in the git history before 1.0.
 - License GPL-2.0-or-later, because code from KDE's own launchers will be reused.
