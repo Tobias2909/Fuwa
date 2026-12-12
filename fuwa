@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Install, update and remove Fuwa, and point the Meta key at it or back at the classic launcher.
+"""Install, update and remove Fuwa.
 
-    ./fuwa install      install or update the widget, put it in the panel, Meta opens Fuwa
-    ./fuwa uninstall    Meta opens the classic launcher again, the widget and its files go
-    ./fuwa meta fuwa    Meta opens Fuwa
-    ./fuwa meta kickoff Meta opens the classic launcher (Kickoff)
-    ./fuwa status       what is installed and who owns Meta
-    ./fuwa check        the login check: if Fuwa is missing or broken, Meta goes back to Kickoff
+    ./fuwa install      install or update Fuwa and put it in the place of the panel's launcher
+    ./fuwa uninstall    put the classic launcher back, remove Fuwa and its files
+    ./fuwa status       what is installed, where, and what Meta opens
+    ./fuwa check        the login check: if Fuwa is missing or broken, the classic launcher comes back
 
-Meta belongs to Plasma's "Activate Application Launcher" shortcut by default (together with
-Alt+F1). Fuwa takes Meta off that shortcut and makes it the global shortcut of its own widget;
-Alt+F1 keeps opening the classic launcher. Everything goes through KDE's shortcut service and the
-Plasma shell's scripting interface; no config file is edited by hand.
+Fuwa is an application launcher in Plasma's sense. Plasma's launcher keys (Meta and Alt+F1) open
+the launcher in the panel, and a right-click on a launcher offers the others under "Show
+Alternatives...". `install` puts Fuwa in the place of the panel's launcher (Kickoff, Kicker or the
+Application Dashboard), with its icon and settings, as "Show Alternatives..." would; `uninstall`
+and a failed check put that launcher back the same way. Favourites are shared by all of KDE's
+launchers and Fuwa, so they stay; only their order is kept per launcher. Everything goes through
+the Plasma shell's scripting interface and KDE's shortcut service; no config file is edited by hand.
 """
 import json
 import os
@@ -27,9 +28,20 @@ REPO = Path(__file__).resolve().parent
 PACKAGE_SRC = REPO / "plasmoid"
 PACKAGE_DST = Path.home() / ".local/share/plasma/plasmoids" / PLUGIN
 HOME_DIR = Path.home() / ".local/share/fuwa"           # copy of this script for the login check
+STATE = HOME_DIR / "classic-launchers.json"             # the launchers Fuwa replaced
 AUTOSTART = Path.home() / ".config/autostart/fuwa-check.desktop"
 
+# KDE's own launchers, the first one is put back when Fuwa does not know which it replaced
+CLASSIC = ["org.kde.plasma.kickoff", "org.kde.plasma.kicker", "org.kde.plasma.kickerdash"]
+CLASSIC_NAMES = {"org.kde.plasma.kickoff": "Application Launcher (Kickoff)",
+                 "org.kde.plasma.kicker": "Application Menu (Kicker)",
+                 "org.kde.plasma.kickerdash": "Application Dashboard"}
+# Fuwa's own settings (plasmoid/contents/config/main.xml) that a classic launcher does not get back;
+# "icon" is shared with Kickoff and goes along
+FUWA_KEYS = {"classicLauncher", "hintsSeen", "recentCount", "darkness", "dotNames", "accentMode"}
+
 META = 0x01000022          # Qt::Key_Meta
+ALT_F1 = 0x08000000 | 0x01000030
 LAUNCHER_ACTION = ["plasmashell", "activate application launcher", "plasmashell", "Activate Application Launcher"]
 
 
@@ -44,7 +56,8 @@ def shell(script):
     """Runs a Plasma shell script and returns what it printed."""
     r = run("qdbus6", "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", script, check=False)
     if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip() or r.stdout.strip())
+        raise RuntimeError("the Plasma shell did not answer (is it running? "
+                           f"qdbus6 says: {r.stderr.strip() or r.stdout.strip()})")
     return r.stdout.strip()
 
 
@@ -84,26 +97,143 @@ def is_meta(k):
     return k[0] == META and not any(k[1:])
 
 
-# ---------------------------------------------------------------- the widget in the panels
-def fuwa_widgets():
-    """[{panel, id, shortcut}] for every Fuwa widget in a panel."""
-    text = shell(
-        'var out = []; var ps = panels();'
-        'for (var j = 0; j < ps.length; j++) { var ws = ps[j].widgets();'
-        '  for (var i = 0; i < ws.length; i++) if (ws[i].type == "%s")'
-        '    out.push({ panel: ps[j].id, id: ws[i].id, shortcut: String(ws[i].globalShortcut || "") }); }'
-        'print(JSON.stringify(out));' % PLUGIN)
-    return json.loads(text or "[]")
+# ---------------------------------------------------------------- the launchers in the panels
+# Small functions run inside the Plasma shell. A widget's "index" is its place in its panel.
+JS_LIB = """
+var FUWA = %s, CLASSIC = %s;
+// a launcher's settings: those in its General group, plus the size Plasma keeps for its popup,
+// which is in the group above (those keys start with "/" here)
+var POPUP = ["popupWidth", "popupHeight"];
+function general(w) {
+  w.currentConfigGroup = ["General"];
+  var c = {}, ks = w.configKeys;
+  for (var k = 0; k < ks.length; k++) c[ks[k]] = w.readConfig(ks[k]);
+  w.currentConfigGroup = [];
+  ks = w.configKeys;
+  for (var k = 0; k < ks.length; k++) if (POPUP.indexOf(ks[k]) >= 0) c["/" + ks[k]] = w.readConfig(ks[k]);
+  return c;
+}
+function launchers() {
+  var out = [], ps = panels();
+  for (var j = 0; j < ps.length; j++) {
+    var ws = ps[j].widgets();
+    for (var i = 0; i < ws.length; i++) {
+      var t = ws[i].type;
+      if (t == FUWA || CLASSIC.indexOf(t) >= 0)
+        out.push({ panel: ps[j].id, screen: ps[j].screen, id: ws[i].id, type: t, index: ws[i].index,
+                   shortcut: String(ws[i].globalShortcut || ""), config: general(ws[i]) });
+    }
+  }
+  return out;
+}
+function where(id) {
+  var ps = panels();
+  for (var j = 0; j < ps.length; j++) { var w = ps[j].widgetById(id); if (w) return { panel: ps[j], widget: w }; }
+  return null;
+}
+function configure(w, config) {
+  for (var k in config) {
+    var popup = k.charAt(0) == "/";
+    w.currentConfigGroup = popup ? [] : ["General"];
+    w.writeConfig(popup ? k.substring(1) : k, config[k]);
+  }
+}
+// a new widget of the given type in the place of widget `id`, with `config` as its settings; the
+// old one goes. Like KDE's "Show Alternatives...", which copies the settings over too.
+function replace(id, type, config) {
+  var at = where(id), index = at.widget.index;
+  var w = at.panel.addWidget(type);
+  configure(w, config);
+  w.index = index;
+  at.widget.remove();
+  return w.id;
+}
+// widget `id` (already in the panel) moves into the place of widget `old`, which goes
+function moveInto(id, old, config) {
+  var w = where(id).widget, o = where(old).widget;
+  configure(w, config);
+  w.index = o.index;
+  o.remove();
+  return w.id;
+}
+function addAt(panelId, type, index, config) {
+  var ps = panels(), p = ps.length ? ps[0] : null;
+  for (var j = 0; j < ps.length; j++) if (ps[j].id == panelId) p = ps[j];
+  if (!p) return -1;
+  var w = p.addWidget(type);
+  configure(w, config);
+  w.index = index;
+  return w.id;
+}
+function removeWidget(id) { var at = where(id); if (at) at.widget.remove(); return !!at; }
+""" % (json.dumps(PLUGIN), json.dumps(CLASSIC))
 
 
-def add_widget():
-    """Adds Fuwa to the panel that holds the classic launcher (or the first panel)."""
-    return shell(
-        'var ps = panels(), target = null;'
-        'for (var j = 0; j < ps.length && !target; j++) { var ws = ps[j].widgets();'
-        '  for (var i = 0; i < ws.length; i++) if (ws[i].type == "org.kde.plasma.kickoff") { target = ps[j]; break; } }'
-        'if (!target && ps.length) target = ps[0];'
-        'if (target) { var w = target.addWidget("%s"); print(w.id); }' % PLUGIN)
+def js(call):
+    """Runs one of the functions above in the shell and returns its result (each returns one)."""
+    out = shell(JS_LIB + "print(JSON.stringify(%s));" % call)
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise RuntimeError(f"the Plasma shell could not run {call.split('(')[0]}(): "
+                           f"{out[:300] or 'it gave no answer'}") from None
+
+
+def launchers():
+    """[{panel, screen, id, type, index, shortcut, config}] for Fuwa and every classic launcher in a panel."""
+    return js("launchers()") or []
+
+
+def name(w):
+    return CLASSIC_NAMES.get(w["type"], w["type"])
+
+
+def save_classics(classics):
+    """Remembers the classic launchers Fuwa replaces, for the way back when Fuwa is gone from the panels."""
+    HOME_DIR.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps([{k: c[k] for k in ("type", "panel", "index", "config")} for c in classics], indent=1))
+
+
+def swap_in(ws):
+    """Puts Fuwa in the place of every classic launcher in the panels, with its icon and settings."""
+    fuwas = [w for w in ws if w["type"] == PLUGIN]
+    classics = [w for w in ws if w["type"] in CLASSIC]
+    if classics:
+        save_classics(classics)
+    for c in classics:
+        config = dict(c["config"], classicLauncher=c["type"])
+        mine = next((f for f in fuwas if f["panel"] == c["panel"]), None)
+        if mine:
+            fuwas.remove(mine)
+            wid = js("moveInto(%d, %d, %s)" % (mine["id"], c["id"], json.dumps(config)))
+        else:
+            wid = js("replace(%d, FUWA, %s)" % (c["id"], json.dumps(config)))
+        print(f"Fuwa took the place of {name(c)} in panel {c['panel']} (screen {c['screen']}, widget {wid}).")
+    if not classics and not fuwas:
+        wid = js("addAt(-1, FUWA, 0, {})")
+        print(f"No application launcher was in a panel: Fuwa went to the start of the first panel (widget {wid}).")
+
+
+def swap_out(ws):
+    """Puts the classic launcher back in the place of every Fuwa in the panels, with the icon and
+    the settings it had."""
+    fuwas = [w for w in ws if w["type"] == PLUGIN]
+    classics = [w for w in ws if w["type"] in CLASSIC]
+    for f in fuwas:
+        if any(c["panel"] == f["panel"] for c in classics):
+            js("removeWidget(%d)" % f["id"])          # a classic launcher is there already
+            continue
+        kind = f["config"].get("classicLauncher")
+        kind = kind if kind in CLASSIC else CLASSIC[0]
+        config = {k: v for k, v in f["config"].items() if k not in FUWA_KEYS}
+        wid = js("replace(%d, %s, %s)" % (f["id"], json.dumps(kind), json.dumps(config)))
+        print(f"{CLASSIC_NAMES[kind]} is back in panel {f['panel']} (widget {wid}).")
+    if not fuwas and not classics:
+        saved = json.loads(STATE.read_text()) if STATE.exists() else []
+        for c in saved or [{"type": CLASSIC[0], "panel": -1, "index": 0, "config": {}}]:
+            kind = c["type"] if c["type"] in CLASSIC else CLASSIC[0]
+            wid = js("addAt(%d, %s, %d, %s)" % (c["panel"], json.dumps(kind), c["index"], json.dumps(c["config"])))
+            print(f"{CLASSIC_NAMES[kind]} is back in the panel (widget {wid}).")
 
 
 def set_widget_shortcut(widget_id, keys):
@@ -112,33 +242,26 @@ def set_widget_shortcut(widget_id, keys):
           % (widget_id, keys))
 
 
-# ---------------------------------------------------------------- Meta
-def meta_to_fuwa():
-    widgets = fuwa_widgets()
-    if not widgets:
-        sys.exit("fuwa: no Fuwa widget in any panel; run ./fuwa install")
-    keys = launcher_keys()
-    if any(is_meta(k) for k in keys):
-        set_launcher_keys([k for k in keys if not is_meta(k)])
-    for extra in widgets[1:]:
-        set_widget_shortcut(extra["id"], "")
-    set_widget_shortcut(widgets[0]["id"], "Meta")
-    owner = meta_owner()
-    if owner[1:] != [f"activate widget {widgets[0]['id']}"]:
-        sys.exit(f"fuwa: Meta did not move to Fuwa (owner now: {owner}); run ./fuwa meta kickoff")
-    print("Meta opens Fuwa.")
-
-
-def meta_to_kickoff():
-    try:
-        for w in fuwa_widgets():
+def keys_to_plasma(ws):
+    """Meta (with Alt+F1) belongs to Plasma's "Activate Application Launcher", which opens the
+    launcher in the panel: Fuwa or the classic one. Before Fuwa 1.0, Fuwa's widget had Meta."""
+    for w in ws:
+        if w["type"] == PLUGIN and w["shortcut"]:
             set_widget_shortcut(w["id"], "")
-    except RuntimeError:
-        pass
     keys = launcher_keys()
     if not any(is_meta(k) for k in keys):
         set_launcher_keys([[META, 0, 0, 0]] + keys)
-    print("Meta opens the classic launcher.")
+
+
+def restart_shell():
+    # Plasma keeps a widget's code loaded until the shell restarts
+    print("Restarting the Plasma shell to load the new version...")
+    run("systemctl", "--user", "restart", "plasma-plasmashell.service")
+    for _ in range(60):
+        time.sleep(1)
+        if shell_ready():
+            break
+    time.sleep(3)
 
 
 # ---------------------------------------------------------------- install, uninstall
@@ -146,50 +269,56 @@ def install():
     if not shell_ready():
         sys.exit("fuwa: the Plasma shell is not running")
     updating = PACKAGE_DST.exists()
+    # only what the shell logs from here on counts: older lines can be from a Fuwa that was missing
+    started = time.strftime("%Y-%m-%d %H:%M:%S")
     run("kpackagetool6", "-t", "Plasma/Applet", "-u" if updating else "-i", str(PACKAGE_SRC))
-    widgets = fuwa_widgets()
-    if widgets and updating:
-        # Plasma keeps a widget's code loaded until the shell restarts
-        print("Restarting the Plasma shell to load the new version...")
-        run("systemctl", "--user", "restart", "plasma-plasmashell.service")
-        for _ in range(60):
-            time.sleep(1)
-            if shell_ready():
-                break
-        time.sleep(3)
-    if not widgets:
-        print(f"Added Fuwa to the panel (widget {add_widget()}).")
-    meta_to_fuwa()
+    if updating:
+        restart_shell()
     HOME_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copy2(__file__, HOME_DIR / "fuwa")
     AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
     AUTOSTART.write_text(
         "[Desktop Entry]\nType=Application\nName=Fuwa check\n"
-        "Comment=Points Meta back to the classic launcher if Fuwa is missing or broken\n"
+        "Comment=Puts the classic launcher back in the panel if Fuwa is missing or broken\n"
         f"Exec=python3 {HOME_DIR / 'fuwa'} check\n"
         "X-KDE-autostart-phase=2\nNoDisplay=true\n")
-    print("Installed." if not updating else "Updated.")
+    swap_in(launchers())
+    keys_to_plasma(launchers())
+    time.sleep(2)
+    if fuwa_failed(since=started):
+        swap_out(launchers())
+        sys.exit("fuwa: Fuwa failed to load (see journalctl --user -u plasma-plasmashell); "
+                 "the classic launcher is back in the panel.")
+    owner = meta_owner()
+    if owner != ["plasmashell", "activate application launcher"]:
+        sys.exit(f"fuwa: Meta belongs to {owner or 'nobody'}, not to the application launcher.")
+    print("Meta and Alt+F1 open Fuwa. " + ("Updated." if updating else "Installed."))
 
 
 def uninstall():
-    meta_to_kickoff()
     try:
-        for w in fuwa_widgets():
-            shell('var ps = panels(); for (var j = 0; j < ps.length; j++) { var w = ps[j].widgetById(%d); if (w) w.remove(); }' % w["id"])
+        ws = launchers()
+        keys_to_plasma(ws)
+        swap_out(ws)
     except RuntimeError as e:
-        print(f"fuwa: could not remove the widget from the panel: {e}")
+        # removing the package now would leave a Fuwa in the panel that cannot load, with no check
+        # left to put the classic launcher back: stop here
+        sys.exit(f"fuwa: could not change the panel: {e}\n"
+                 "Fuwa is still installed. Run ./fuwa uninstall again from your Plasma session.")
     if PACKAGE_DST.exists():
         run("kpackagetool6", "-t", "Plasma/Applet", "-r", PLUGIN)
     AUTOSTART.unlink(missing_ok=True)
     shutil.rmtree(HOME_DIR, ignore_errors=True)
-    print("Fuwa removed; Meta opens the classic launcher.")
+    print("Fuwa removed; the classic launcher is back in the panel.")
 
 
 # ---------------------------------------------------------------- status and the login check
-def broken_since_shell_start():
-    """True if the running Plasma shell logged that Fuwa failed to load."""
-    r = run("systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", "plasma-plasmashell.service", check=False)
-    since = r.stdout.strip()
+def fuwa_failed(since=None):
+    """True if the Plasma shell logged that Fuwa failed to load, since the given time or else
+    since the shell started."""
+    if since is None:
+        r = run("systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", "plasma-plasmashell.service", check=False)
+        since = r.stdout.strip()
     args = ["journalctl", "--user", "-u", "plasma-plasmashell.service", "-o", "cat", "--no-pager"]
     if since:
         args += ["--since", since]
@@ -198,14 +327,23 @@ def broken_since_shell_start():
             or "Fuwa: the launcher could not be loaded" in log)
 
 
+def key_name(k):
+    return {META: "Meta", ALT_F1: "Alt+F1"}.get(k[0], str(k[0])) if not any(k[1:]) else str(k)
+
+
 def status():
     print(f"package:  {'installed' if PACKAGE_DST.exists() else 'not installed'}")
     try:
-        print(f"widgets:  {fuwa_widgets() or 'none in any panel'}")
+        ws = launchers()
+        for w in ws:
+            print(f"panel:    {name(w) if w['type'] != PLUGIN else 'Fuwa'} in panel {w['panel']} "
+                  f"(screen {w['screen']}), place {w['index']}, widget {w['id']}, icon {w['config'].get('icon', '-')}")
+        if not ws:
+            print("panel:    no application launcher in any panel")
     except RuntimeError as e:
-        print(f"widgets:  unknown ({e})")
+        print(f"panel:    unknown ({e})")
     print(f"Meta:     {' / '.join(meta_owner()) or 'nobody'}")
-    print(f"launcher: {launcher_keys()}")
+    print(f"launcher keys: {', '.join(key_name(k) for k in launcher_keys()) or 'none'}")
     print(f"check at login: {'yes' if AUTOSTART.exists() else 'no'}")
 
 
@@ -221,33 +359,37 @@ def login_check():
     else:
         return
     time.sleep(5)                       # let the panels finish loading their widgets
-    widgets = fuwa_widgets()
+    ws = launchers()
+    fuwas = [w for w in ws if w["type"] == PLUGIN]
+    classics = [w for w in ws if w["type"] in CLASSIC]
     problem = None
     if not PACKAGE_DST.exists():
         problem = "Fuwa is not installed any more"
-    elif not widgets:
-        problem = "Fuwa is not in any panel"
-    elif broken_since_shell_start():
+    elif fuwas and fuwa_failed():
         problem = "Fuwa failed to load"
-    if problem:
-        if any(is_meta(k) for k in launcher_keys()):
-            return
-        meta_to_kickoff()
-        notify(f"{problem}, so Meta opens the classic launcher again. Run ./fuwa install in the Fuwa folder to repair it.")
-    elif not meta_owner():
-        meta_to_fuwa()                  # nobody owns Meta: give it back to Fuwa
+    elif not fuwas and not classics:
+        problem = "No application launcher was in the panel"
+    # Fuwa gone but a classic launcher there: switched back with "Show Alternatives...", fine.
+    if problem and (fuwas or not classics):
+        swap_out(ws)
+        notify(f"{problem}, so the classic launcher is back in the panel. "
+               "Run ./fuwa install in the Fuwa folder to bring Fuwa back.")
+    if not meta_owner():
+        keys_to_plasma(launchers())     # nobody owns Meta: give it back to the launcher
 
 
 def main():
-    a = sys.argv[1:]
+    try:
+        command(sys.argv[1:])
+    except RuntimeError as e:
+        sys.exit(f"fuwa: {e}")
+
+
+def command(a):
     if a == ["install"]:
         install()
     elif a == ["uninstall"]:
         uninstall()
-    elif a == ["meta", "fuwa"]:
-        meta_to_fuwa()
-    elif a == ["meta", "kickoff"]:
-        meta_to_kickoff()
     elif a == ["status"]:
         status()
     elif a == ["check"]:

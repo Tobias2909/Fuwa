@@ -1,14 +1,18 @@
 # Fuwa design
 
-Fuwa replaces the Plasma application launcher (Kickoff) for everyday use. Meta opens a full-screen
-graph: the user in the centre, the app categories around it, every app as a dot around its category.
-Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays installed and reachable.
+Fuwa replaces the Plasma application launcher (Kickoff): it takes Kickoff's place in the panel, and its
+icon there, Meta and Alt+F1 open a full-screen graph: the user in the centre, the app categories around
+it, every app as a dot around its category. Everything Kickoff is used for can be done from Fuwa;
+Kickoff itself stays installed and one right-click away.
 
 ## Opening and closing
 
-- Meta opens Fuwa on the screen the mouse pointer is on. Meta again closes it.
+- Meta, Alt+F1 or a click on the launcher icon in the panel opens Fuwa on the screen the mouse pointer
+  is on. The same again closes it.
 - Fuwa stays loaded in the background so it opens instantly. The graph layout is cached on disk and
   recalculated only when apps are installed or removed.
+- With a panel on each screen there is a Fuwa in each. The one on Plasma's first screen loads at login,
+  the others when they are first opened (about a second, once), so an unused one costs nothing.
 - The opening burst takes about 250 ms. Typing and clicking work immediately, also while it plays.
 - Fuwa closes on: Meta, starting something, a click on empty space in the overview, switching to another
   window. Esc first clears the search or zooms out; the next Esc closes.
@@ -98,8 +102,6 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
 - Search field in the middle, with the placeholder "find an app or setting, or type 2+2".
 - Below it the recent row: the 8 most recently used apps from KDE's usage history, newest first, leaving
   out apps pinned to any task manager and favourites. Fewer remain, the row is shorter.
-- Top-left: a faint classic-menu button with the launcher's panel icon. It closes Fuwa and opens Kickoff
-  exactly as a click on its panel icon would.
 - Top-right: one faint power button. It opens a list: Lock, Sleep, Restart, Shut down, then Log out,
   Switch user, Hibernate. Restart, shut down and log out go through KDE's own confirmation screen.
 - No line of key hints, except the first time Fuwa opens; the settings can show it again.
@@ -134,22 +136,27 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
 
 ## Settings
 
-KDE's normal settings window for widgets, opened from the right-click menu on empty space:
+KDE's normal settings window for widgets, opened from the right-click menu on empty space or on the
+panel icon:
 
-1. Show the key hints again.
-2. Number of recent apps (0 hides the row).
-3. Background darkness.
-4. Names on small dots in the overview, on or off.
-5. Accent colour: KDE accent (default) or Fuwa blue.
+1. The icon in the panel (it starts as the replaced launcher's icon).
+2. Show the key hints again.
+3. Number of recent apps (0 hides the row).
+4. Background darkness.
+5. Names on small dots in the overview, on or off.
+6. Accent colour: KDE accent (default) or Fuwa blue.
 
 ## Kickoff stays reachable, and the failsafe
 
-- Kickoff stays on the panel untouched: its panel icon and its own shortcut still open it, and Fuwa's
-  classic-menu button opens it too. Meta is the only thing that changes.
-- Fuwa itself has no panel icon. It lives invisibly in the panel.
-- If Fuwa fails to load, Meta opens Kickoff.
-- At every login a check looks for a missing or broken Fuwa; if it finds one, it points Meta back to
-  Kickoff and shows a notification. The uninstall script points Meta back to Kickoff as well.
+- Installing puts Fuwa in the place of the application launcher in every panel (Kickoff, or Kicker or
+  the dashboard), with that launcher's icon and settings. Fuwa keeps them, so they come back with it.
+- Kickoff stays installed: a right-click on Fuwa's panel icon, "Show Alternatives…", switches to Kickoff
+  (or Kicker, or the dashboard) and back, the way KDE switches between its own launchers.
+- At every login a check looks for a missing or broken Fuwa; if it finds one, it puts the replaced
+  launcher back in its place, with its icon and settings, and shows a notification. Meta and Alt+F1 then
+  open that launcher. The uninstall script puts it back as well.
+- The favourites are KDE's and shared, so a launcher that comes back has the same ones. Only their order
+  is kept per launcher, so it can differ.
 
 ## Requirements
 
@@ -175,13 +182,21 @@ KDE's normal settings window for widgets, opened from the right-click menu on em
 ## How it fits into Plasma (checked on Plasma 6.8)
 
 - **Meta:** Meta and Alt+F1 both belong to Plasma's "Activate Application Launcher" shortcut, which
-  opens the launcher widget of the active screen. Installing Fuwa takes Meta off that shortcut (Alt+F1
-  stays and keeps opening Kickoff) and gives it to Fuwa's widget as the widget's own global shortcut.
-  Pointing Meta back reverses both steps. Both go through kglobalaccel's D-Bus interface and the Plasma
-  scripting API; no config file is edited by hand.
-- **Invisible in the panel:** a widget that sets its status to hidden takes no space in the panel and
-  still receives its global shortcut. It shows up in the panel's edit mode, so it can be configured or
-  removed there.
+  activates the first widget on the active screen whose metadata says it provides
+  `org.kde.plasma.launchermenu`. Kickoff, Kicker and the dashboard say so, and Fuwa says so too, so in
+  their place Fuwa is the launcher and the shortcut stays as KDE ships it. (Fuwa 1.0 took Meta for its
+  own widget instead; installing gives it back to the shortcut.) Shortcuts go through kglobalaccel's
+  D-Bus interface, the panel through the Plasma scripting API; no config file is edited by hand.
+- **In the panel:** the launcher icon is Fuwa's full representation, shown in the panel itself, and there
+  is no compact one, so Plasma never opens a popup for it. A click and Plasma's launcher activation open
+  Fuwa's own window instead. Plasma sets every applet "expanded" at start and as the focus moves, so Fuwa
+  does not react to that.
+- **Swapping:** the install script adds Fuwa to the panel, writes the launcher's settings into it (its
+  General group and the popup size Plasma keeps for it), moves it to the launcher's place and removes the
+  launcher. The way back is the same in reverse. The launcher's type is kept in Fuwa's settings, and
+  everything also in a file, for when Fuwa itself is gone from the panel. "Show Alternatives…" also
+  copies a widget's settings, so Fuwa's panel icon setting has Kickoff's name for it (`icon`) and the
+  icon carries over both ways.
 - **Frame rate:** inside the Plasma shell, Qt Quick's own animations (Behavior, NumberAnimation,
   FrameAnimation) can be held at 60 fps when Qt takes a 60 Hz screen as its primary screen. A frame loop
   that is driven by the window's own frame swaps runs at the screen's real rate (165 fps measured).

@@ -4,6 +4,16 @@
       xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
   <kcfgfile name=""/>
   <group name="General">
+    <!-- the same name as Kickoff's setting: KDE's "Show Alternatives…" copies a launcher's
+         settings to the one that replaces it, so the panel icon carries over both ways -->
+    <entry name="icon" type="String">
+      <label>The icon in the panel</label>
+      <default>start-here-kde-symbolic</default>
+    </entry>
+    <entry name="classicLauncher" type="String">
+      <label>The launcher ./fuwa puts back in Fuwa's place (Kickoff, Kicker or the dashboard)</label>
+      <default>org.kde.plasma.kickoff</default>
+    </entry>
     <entry name="hintsSeen" type="Bool">
       <label>The key hints were shown once</label>
       <default>false</default>

@@ -15,7 +15,7 @@ import org.kde.kcmutils as KCM
 import org.kde.layershell as LayerShell
 
 // The launcher: a full-screen window on the screen in use, with the graph, the search field,
-// the recent apps, the power menu and the classic-menu button. It is created once and only shown
+// the recent apps and the power menu. It is created once and only shown
 // and hidden, so it opens instantly. The data comes from KDE's own launcher models, the same ones
 // Kickoff uses: apps and categories, favourites, recent apps, search, session actions.
 Item {
@@ -34,6 +34,8 @@ Item {
     readonly property bool searching: searchField.text !== ""
 
     // ------------------------------------------------------------------ open and close
+    readonly property bool isOpen: win.visible && !closing
+
     function toggle(): void {
         if (win.visible && !closing) close();
         else open();
@@ -168,16 +170,11 @@ Item {
         });
     }
 
-    function openClassicLauncher(): void {
-        close();
-        dbusCall("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "activateLauncherMenu", []);
-    }
-
     // ------------------------------------------------------------------ facts from the shell
-    // Wallpapers and screens of all desktops, the classic launcher's icon and the apps pinned to
+    // Wallpapers and screens of all desktops, KDE's accent colour and the apps pinned to
     // task managers, read through the Plasma shell's scripting interface. It takes about 100 ms,
     // so it runs in the background; the last answer is kept.
-    property var shellInfo: ({ desktops: [], kickoffIcon: "", launchers: [] })
+    property var shellInfo: ({ desktops: [], launchers: [] })
     property real screenX: 0
     property real screenY: 0
     property real screenW: 0
@@ -185,7 +182,7 @@ Item {
     property url wallpaper: ""
 
     readonly property string shellScript: [
-        'var out = { desktops: [], kickoffIcon: "", launchers: [], accent: "" };',
+        'var out = { desktops: [], launchers: [], accent: "" };',
         'var kg = ConfigFile("kdeglobals");',
         'kg.group = "General"; out.accent = String(kg.readEntry("AccentColor") || "");',
         'if (!out.accent) { kg.group = "Colors:Window"; out.accent = String(kg.readEntry("DecorationFocus") || ""); }',
@@ -203,7 +200,6 @@ Item {
         '  for (var n = 0; n < ws.length; n++) {',
         '    var w = ws[n];',
         '    w.currentConfigGroup = ["General"];',
-        '    if (w.type == "org.kde.plasma.kickoff" && !out.kickoffIcon) out.kickoffIcon = String(w.readConfig("icon", ""));',
         '    if (w.type == "org.kde.plasma.icontasks" || w.type == "org.kde.plasma.taskmanager")',
         '      out.launchers = out.launchers.concat(String(w.readConfig("launchers", "")).split(","));',
         '  }',
@@ -699,15 +695,6 @@ Item {
                 onEmptyContextRequested: (x, y) => fuwa.emptyMenu(x, y)
                 onCloseRequested: fuwa.close()
                 onHubClicked: { fuwa.close(); KCM.KCMLauncher.openSystemSettings("kcm_users"); }
-            }
-
-            // ---- top-left: the classic launcher, with its panel icon
-            TopButton {
-                x: 28; y: 24
-                icon: fuwa.shellInfo.kickoffIcon || "start-here-kde-symbolic"
-                tip: "Classic menu"
-                accent: fuwa.accent
-                onClicked: fuwa.openClassicLauncher()
             }
 
             // ---- top-right: one power button that opens a list

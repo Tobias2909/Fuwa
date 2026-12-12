@@ -15,7 +15,8 @@ recent apps under the search field.*
 
 ## Features
 
-* Meta opens Fuwa over the whole screen, on a blurred copy of your wallpaper
+* Fuwa takes the place of your app launcher: its icon in the panel, Meta and
+  Alt+F1 open Fuwa over the whole screen, on a blurred copy of your wallpaper
 * The categories come from your app menu, so the menu editor sorts Fuwa too
 * A click on a category opens it and spreads its apps out at full size
 * Search finds apps, System Settings pages and whatever KRunner finds, such as
@@ -48,10 +49,14 @@ cd Fuwa
 ./fuwa install
 ```
 
-This puts Fuwa in your panel and gives it the Meta key. Alt+F1 still opens the
-classic launcher. `git pull` and `./fuwa install` update Fuwa, `./fuwa status`
-shows what is installed, and `./fuwa uninstall` removes Fuwa and gives Meta
-back to the classic launcher.
+This puts Fuwa in the place of the app launcher in your panels, with the same
+icon. The classic launcher stays installed: right-click Fuwa's icon and choose
+Show Alternatives… to switch to it and back. If Fuwa ever fails to load, a
+check at login puts the classic launcher back.
+
+`git pull` and `./fuwa install` update Fuwa, `./fuwa status` shows what is
+installed, and `./fuwa uninstall` removes Fuwa and puts the classic launcher
+back, with its icon and settings.
 
 ## Not an official anything
 
