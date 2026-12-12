@@ -131,7 +131,8 @@ Item {
 
     function close(why): void {
         if (!win.visible || closing) return;
-        console.log("Fuwa: closing (" + (why || "launch") + ")");
+        console.log("Fuwa: closing (" + (why || "launch") + "); slowest frame " + graph.slowestMs + " ms at zoom "
+                    + graph.slowestZoom.toFixed(2) + "x, icons " + (graph.iconsDrawn ? "drawn before" : "not drawn yet"));
         closing = true;
         awaitingFirstFrame = false;
         firstFrameGuard.stop();

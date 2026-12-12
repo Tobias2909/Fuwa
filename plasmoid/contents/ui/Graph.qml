@@ -121,6 +121,8 @@ Item {
     function build(m, lay): void {
         const before = animateChanges && sim ? snapshot() : null;
         cancelMorphs("item");
+        stopDrawingIcons();
+        iconsDrawn = false;
         destroyItems();
         focusCat = null;
         hot = false;                        // the new graph starts at rest
@@ -150,6 +152,7 @@ Item {
         createItems();
         applyHighlight();
         if (before) morphFrom(before);
+        if (animateChanges) drawIconsSoon();
         console.log("Fuwa: graph of " + s.apps.length + " apps, " + s.favs.length + " favourites, layout " + lay.ms
                     + " ms, " + lay.overlaps + " overlaps left");
     }
@@ -467,6 +470,57 @@ Item {
         kick();
     }
 
+    // ------------------------------------------------------------------ icons drawn once in advance
+    // The first time the renderer draws an icon costs more than later frames, and passing the icon
+    // threshold (1.5x) shows them all in one frame: the first zoom after a restart stuttered. So soon
+    // after Fuwa shows a new graph, each icon is drawn once unseen (opacity 0.004), 8 a frame.
+    property bool iconsDrawn: false
+    property var warmQueue: []
+    property var warmBatch: []
+    // the slowest frame while Fuwa is on screen, for the log when it closes
+    property int slowestMs: 0
+    property real slowestZoom: 1
+    onAnimateChangesChanged: {
+        if (animateChanges) {
+            slowestMs = 0;
+            drawIconsSoon();
+        } else {
+            stopDrawingIcons();
+        }
+    }
+    function drawIconsSoon(): void {
+        if (!iconsDrawn && sim) warmDelay.restart();
+    }
+    function stopDrawingIcons(): void {
+        warmDelay.stop();
+        warmTimer.stop();
+        for (const it of warmBatch) it.warm = false;
+        warmBatch = [];
+        warmQueue = [];
+    }
+    Timer {
+        id: warmDelay
+        interval: 400                       // after the opening fade
+        onTriggered: {
+            g.warmQueue = g.sim.apps.map(p => p.item).filter(it => it && it.iconLevel < 1);
+            warmTimer.start();
+        }
+    }
+    Timer {
+        id: warmTimer
+        interval: 16; repeat: true
+        onTriggered: {
+            for (const it of g.warmBatch) it.warm = false;
+            g.warmBatch = g.warmQueue.splice(0, 8);
+            for (const it of g.warmBatch) it.warm = true;
+            if (g.warmBatch.length === 0) {
+                stop();
+                g.iconsDrawn = true;
+            }
+            if (g.win) g.win.update();
+        }
+    }
+
     // ------------------------------------------------------------------ the frame loop
     function kick(): void {
         if (!looping) {
@@ -485,6 +539,10 @@ Item {
 
     function frame(): void {
         const t = Date.now();
+        if (t - lastT > slowestMs) {
+            slowestMs = t - lastT;
+            slowestZoom = zoomRel;
+        }
         const dt = Math.min(100, t - lastT);
         lastT = t;
         let busy = runTweens(t);
@@ -879,6 +937,7 @@ Item {
             property bool hovered: false
             property bool showDesc: false
             property real fade: 1                // 0..1 while it comes or goes
+            property bool warm: false            // being drawn once unseen (see drawIconsSoon)
             readonly property real iconLevel: fav || big ? 1 : g.iconT
             readonly property real iconSize: fav ? 40 : 30
             readonly property Item nameItem: nameText
@@ -899,11 +958,11 @@ Item {
                 opacity: 0.9 * (1 - dot.iconLevel)
             }
             Kirigami.Icon {
-                visible: dot.iconLevel > 0.01
+                visible: dot.iconLevel > 0.01 || dot.warm
                 width: dot.iconSize * 2; height: width
                 x: -width / 2; y: -height / 2
                 scale: 0.5
-                opacity: dot.iconLevel
+                opacity: dot.iconLevel > 0.01 ? dot.iconLevel : 0.004
                 source: dot.icon
             }
             Text {

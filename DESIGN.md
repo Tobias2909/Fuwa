@@ -54,6 +54,8 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
   view); zooming in stops at about 3x.
 - From about 1.5x the dots fade into app icons, fully icons with larger names at about 2x. The fade
   follows the zoom level, not a timer, so it reverses smoothly when zooming back out.
+- The first time an icon is drawn costs more than later frames, so soon after Fuwa shows a new graph
+  every icon is drawn once unseen, 8 a frame; the first zoom past 1.5x then has nothing new to draw.
 - Clicking a category zooms smoothly onto it, ending at icon level, its apps spread into rings. The
   category in the middle of the screen gets full physics among its apps. Neighbouring categories stay
   visible at the edges as smaller, faded icons.
