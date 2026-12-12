@@ -27,6 +27,11 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
   on a ring a third of the way from the centre to the categories, each in the direction of its own
   category. Where several want the same spot they slide along the ring, packed closely. Shown as plain app
   icons (40 px) with a small name. A favourite is not shown a second time in its category.
+- **Favourites coming and going:** added while Fuwa is open, a favourite comes out from under the avatar
+  to its place on the ring; removed, it goes back into the centre and vanishes. The other favourites slide
+  along the ring, and its category closes or opens the gap about half a second later, when the new layout
+  is ready. Fuwa zooms out first if it was zoomed in, so the centre is in view. These motions keep their
+  length whatever KDE's animation speed is.
 - **Lines:** every line has the colour of the category it belongs to: centre to category, centre to
   favourite, category to app. Category colours are spread around the colour wheel so no two look alike.
 - **Newly installed apps** glow softly until they are started for the first time.

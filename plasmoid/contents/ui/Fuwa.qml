@@ -414,7 +414,11 @@ Item {
         interval: 200
         onTriggered: fuwa.rebuild()
     }
-    function scheduleRebuild(): void { rebuildTimer.restart(); }
+    // on screen (a favourite added or removed in Fuwa) the change shows at once
+    function scheduleRebuild(): void {
+        rebuildTimer.interval = win.visible ? 30 : 200;
+        rebuildTimer.restart();
+    }
 
     function rebuild(): void {
         const cats = [], appCat = {}, favs = [], fIds = {};
@@ -557,11 +561,13 @@ Item {
                                       ctxMenu.items = copy; } });
         }
         if (items.length) items.push({ separator: true });
+        // the favourite comes out of the centre or goes back into it: zoom out so the centre shows
         const favs = rootModel.favoritesModel, fid = e.obj ? e.obj.model.favoriteId : "";
+        const showCentre = () => { ctxMenu.close(); if (graph.zoomed || graph.focusCat) graph.zoomOut(); };
         if (fid && favs.isFavorite(fid))
-            items.push({ text: "Remove from favourites", icon: "bookmark-remove", run: () => { ctxMenu.close(); favs.removeFavorite(fid); } });
+            items.push({ text: "Remove from favourites", icon: "bookmark-remove", run: () => { showCentre(); favs.removeFavorite(fid); } });
         else if (fid)
-            items.push({ text: "Add to favourites", icon: "bookmark-new", run: () => { ctxMenu.close(); favs.addFavorite(fid, -1); } });
+            items.push({ text: "Add to favourites", icon: "bookmark-new", run: () => { showCentre(); favs.addFavorite(fid, -1); } });
         for (const a of rest) items.push(toItem(a));
         while (items.length && items[items.length - 1].separator) items.pop();
         ctxMenu.show(items, x, y);
@@ -664,6 +670,7 @@ Item {
                 userName: kuser.fullName || kuser.loginName
                 userFace: kuser.faceIconUrl
                 speed: fuwa.speed
+                animateChanges: win.visible && !fuwa.closing
                 opacity: fuwa.searching ? 0.9 : 1
                 onLaunchRequested: e => fuwa.launch(e)
                 onContextRequested: (e, x, y) => fuwa.appMenu(e, x, y)

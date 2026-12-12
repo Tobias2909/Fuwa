@@ -28,6 +28,7 @@ Item {
     property url userFace: ""
     property real speed: 1                  // KDE's animation speed: 1 = normal, 0 = no animations
     property var highlight: null            // while searching: { storageId: true } of the matches
+    property bool animateChanges: false     // Fuwa is on screen: a new model shows as motion
 
     signal launchRequested(var entry)
     signal contextRequested(var entry, real x, real y)
@@ -89,6 +90,7 @@ Item {
     function setModel(m): void {
         pendingModel = m;
         layoutSerial++;
+        if (animateChanges && sim) updateFavourites(m);
         // the layout keeps the names apart, so it gets their sizes (fonts as in the delegates below)
         layoutWorker.sendMessage({
             serial: layoutSerial, width: worldW, height: worldH, cx: cx, cy: cy,
@@ -116,40 +118,49 @@ Item {
     function catRadius(n) { return 22 + Math.sqrt(n) * 4.2; }
 
     function build(m, lay): void {
+        const before = animateChanges && sim ? snapshot() : null;
+        cancelMorphs("item");
         destroyItems();
         focusCat = null;
-        const s = { all: [], big: [], cats: [], apps: [], favs: [], clusters: [], dots: [],
+        hot = false;                        // the new graph starts at rest
+        const s = { big: [], cats: [], apps: [], favs: [], clusters: [], dots: [],
                     alpha: 0, alphaTarget: 0, drag: null, awakeList: [] };
         const hub = { kind: 0, x: cx, y: cy, vx: 0, vy: 0, q: 7, hx: cx, hy: cy, apps: [] };
         s.hub = hub;
-        s.all.push(hub); s.big.push(hub); s.clusters.push(hub);
+        s.big.push(hub); s.clusters.push(hub);
         for (let i = 0; i < m.cats.length; i++) {
             const mc = m.cats[i], lc = lay.cats[i];
             const c = { kind: 1, entry: mc, x: lc.x, y: lc.y, hx: lc.x, hy: lc.y, vx: 0, vy: 0, q: 5,
                         r: catRadius(mc.apps.length), fext: lc.fext, apps: [] };
-            s.all.push(c); s.big.push(c); s.cats.push(c); s.clusters.push(c);
+            s.big.push(c); s.cats.push(c); s.clusters.push(c);
             for (let k = 0; k < mc.apps.length; k++) {
                 const l = lc.apps[k];
                 const p = { kind: 2, entry: mc.apps[k], cat: c, ox: l.ox, oy: l.oy, fx: l.fx, fy: l.fy,
                             side: l.side, fside: l.fside,
                             sx: l.ox, sy: l.oy, x: c.x + l.ox, y: c.y + l.oy, vx: 0, vy: 0, q: 1, awake: false };
-                c.apps.push(p); s.all.push(p); s.apps.push(p); s.dots.push(p);
+                c.apps.push(p); s.apps.push(p); s.dots.push(p);
             }
         }
-        placeFavourites(s, m.favs);
+        for (const sp of favouriteSpots(m.favs, f => f.catIdx >= 0 ? s.cats[f.catIdx] : null)) {
+            const n = favNode(sp, hub);
+            hub.apps.push(n); s.favs.push(n); s.dots.push(n);
+        }
         sim = s;
         createItems();
         applyHighlight();
+        if (before) morphFrom(before);
         console.log("Fuwa: graph of " + s.apps.length + " apps, " + s.favs.length + " favourites, layout " + lay.ms
                     + " ms, " + lay.overlaps + " overlaps left");
     }
 
     // Favourites sit on a ring a third of the way from the centre to the categories, each in the
     // direction of its own category. Where several want the same spot they slide along the ring.
-    function placeFavourites(s, favs): void {
+    // catOf(favourite entry): its category's node, or null. Returns [{ entry, x, y }], relative to
+    // the centre.
+    function favouriteSpots(favs, catOf) {
         const a = 760 / 3, b = 420 / 3;
         const list = favs.map(f => {
-            const c = f.catIdx >= 0 ? s.cats[f.catIdx] : null;
+            const c = catOf(f);
             const t = c ? Math.atan2((c.hy - cy) / 420, (c.hx - cx) / 760) : Math.PI / 2;
             return { entry: f, target: t, t: t, w: Math.max(44, fmFav.advanceWidth(f.name)) };
         });
@@ -180,12 +191,144 @@ Item {
             if (!moved && it > 40)
                 break;
         }
-        for (const f of list) {
-            const p = pos(f.t);
-            const n = { kind: 3, entry: f.entry, cat: s.hub, ox: p[0], oy: p[1], sx: p[0], sy: p[1],
-                        x: cx + p[0], y: cy + p[1], vx: 0, vy: 0, q: 2, awake: false };
-            s.hub.apps.push(n); s.all.push(n); s.favs.push(n); s.dots.push(n);
+        return list.map(f => { const p = pos(f.t); return { entry: f.entry, x: p[0], y: p[1] }; });
+    }
+    function favNode(sp, hub) {
+        return { kind: 3, entry: sp.entry, cat: hub, ox: sp.x, oy: sp.y, sx: sp.x, sy: sp.y,
+                 x: cx + sp.x, y: cy + sp.y, vx: 0, vy: 0, q: 2, awake: false };
+    }
+
+    // ------------------------------------------------------------------ changes while on screen
+    // A new favourite comes out of the centre to its place on the ring, a removed one goes back
+    // into the centre and vanishes, the others slide along the ring: at once (updateFavourites).
+    // The categories follow when the new layout is ready, about half a second later (build, then
+    // morphFrom): their dots glide from where they were to their new places, an app that is back
+    // from the favourites grows in. These motions keep their length whatever KDE's animation
+    // speed is (only "animations off" makes them instant), so they stay visible.
+    readonly property int morphMs: 450
+
+    function updateFavourites(m): void {
+        const s = sim, byName = {}, old = {};
+        for (const c of s.cats) byName[c.entry.name] = c;
+        for (const f of s.favs) old[f.entry.id] = f;
+        const spots = favouriteSpots(m.favs, f => f.catIdx >= 0 ? byName[m.cats[f.catIdx].name] || null : null);
+        const next = [], slide = [], born = [], leaving = [];
+        for (const sp of spots) {
+            let n = old[sp.entry.id];
+            if (n) {
+                delete old[sp.entry.id];
+                n.entry = sp.entry;
+                n.ox = n.sx = sp.x; n.oy = n.sy = sp.y;
+                slide.push({ item: n.item, x0: n.item.x, y0: n.item.y, x1: sp.x, y1: sp.y });
+            } else {
+                n = favNode(sp, s.hub);
+                makeFavItem(n);
+                born.push({ item: n.item, x0: 0, y0: 0, x1: sp.x, y1: sp.y, s0: 0.4, s1: 1, f0: 0, f1: 1, edge: n.edge });   // from under the avatar
+                // its dot in its category shrinks away; the new layout leaves it out
+                const d = s.apps.find(p => p.entry.id === sp.entry.id);
+                if (d) {
+                    leaving.push({ item: d.item, x0: d.item.x, y0: d.item.y, x1: d.item.x, y1: d.item.y,
+                                   s0: d.item.scale, s1: 0, f0: d.item.fade, f1: 0, edge: d.edge });
+                    dropNodes(new Set([d]));
+                }
+            }
+            next.push(n);
         }
+        const gone = new Set(Object.values(old));
+        for (const n of gone) {
+            n.item.parent = ghostLayer;
+            n.edge.parent = ghostLayer;
+            const item = n.item, edge = n.edge;
+            morph([{ item: item, x0: item.x, y0: item.y, x1: 0, y1: 0, s0: item.scale, s1: 0.3, f0: item.fade, f1: 0, edge: edge }],
+                  morphMs, inCubic, () => { edge.destroy(); item.destroy(50); }, "ghost");   // the line first: it binds to the item
+        }
+        s.favs = next;
+        s.hub.apps = next;
+        s.dots = s.apps.concat(next);
+        dropNodes(gone);
+        morph(slide, morphMs, outCubic);
+        morph(born, morphMs + 100, outBack);
+        morph(leaving, 250, outCubic);
+        applyHighlight();
+    }
+
+    // take nodes out of the physics and the hit test
+    function dropNodes(set): void {
+        if (!set.size) return;
+        const s = sim, keep = p => !set.has(p);
+        s.apps = s.apps.filter(keep);
+        s.dots = s.dots.filter(keep);
+        s.awakeList = s.awakeList.filter(keep);
+        for (const c of s.cats) c.apps = c.apps.filter(keep);
+        if (hoverNode && set.has(hoverNode)) setHover(null);
+    }
+
+    // where everything is drawn right now, by category name and app id
+    function snapshot() {
+        const out = { cats: {}, apps: {}, favs: {} };
+        const at = it => ({ x: it.x, y: it.y, s: it.scale, f: it.fade });
+        for (const c of sim.cats) {
+            out.cats[c.entry.name] = { x: c.item.x, y: c.item.y };
+            for (const p of c.apps) out.apps[c.entry.name + "\n" + p.entry.id] = at(p.item);
+        }
+        for (const f of sim.favs) out.favs[f.entry.id] = at(f.item);
+        return out;
+    }
+
+    function morphFrom(before): void {
+        const moves = [], grows = [];
+        for (const c of sim.cats) {
+            const o = before.cats[c.entry.name];
+            if (o) moves.push({ item: c.item, x0: o.x, y0: o.y, x1: c.x, y1: c.y });
+            for (const p of c.apps) {
+                const q = before.apps[c.entry.name + "\n" + p.entry.id];
+                if (q) moves.push({ item: p.item, x0: q.x, y0: q.y, x1: p.sx, y1: p.sy, s0: q.s, s1: 1, f0: q.f, f1: 1, edge: p.edge });
+                else grows.push({ item: p.item, x0: p.sx, y0: p.sy, x1: p.sx, y1: p.sy, s0: 0, s1: 1, f0: 0, f1: 1, edge: p.edge });
+            }
+        }
+        for (const f of sim.favs) {
+            const q = before.favs[f.entry.id];
+            if (q) moves.push({ item: f.item, x0: q.x, y0: q.y, x1: f.sx, y1: f.sy, s0: q.s, s1: 1, f0: q.f, f1: 1, edge: f.edge });
+            else grows.push({ item: f.item, x0: 0, y0: 0, x1: f.sx, y1: f.sy, s0: 0.4, s1: 1, f0: 0, f1: 1, edge: f.edge });
+        }
+        morph(moves, morphMs, outCubic);
+        morph(grows, morphMs, outBack);
+    }
+
+    // One tween that moves a list of items: { item, x0, y0, x1, y1, and optionally s0, s1 (scale),
+    // f0, f1 (fade of the item and its line) }. kind "item": cancelled when the items are rebuilt;
+    // "ghost": items that leave, destroyed by done.
+    function morph(list, ms, ease, done, kind): void {
+        if (!list.length) { if (done) done(); return; }
+        const tw = tween(0, 1, ms, ease, u => {
+            for (const m of list) {
+                const it = m.item;
+                it.x = m.x0 + (m.x1 - m.x0) * u;
+                it.y = m.y0 + (m.y1 - m.y0) * u;
+                if (m.s0 !== undefined) it.scale = Math.max(0, m.s0 + (m.s1 - m.s0) * u);
+                if (m.f0 !== undefined) {
+                    const f = Math.max(0, Math.min(1, m.f0 + (m.f1 - m.f0) * u));
+                    it.fade = f;
+                    if (m.edge) m.edge.fade = f;
+                }
+            }
+        }, done, true);
+        if (tw) tw.morph = kind || "item";
+    }
+    function cancelMorphs(kind): void {
+        tweens = tweens.filter(tw => tw.morph !== kind);
+    }
+    // jump every morph to its end, e.g. before the physics takes the items over
+    function finishMorphs(): void {
+        const left = [], finished = [];
+        for (const tw of tweens) {
+            if (!tw.morph) { left.push(tw); continue; }
+            tw.set(tw.to);
+            if (tw.done) finished.push(tw.done);
+        }
+        if (left.length === tweens.length) return;
+        tweens = left;
+        for (const done of finished) done();
     }
 
     // ------------------------------------------------------------------ physics pieces
@@ -394,6 +537,7 @@ Item {
         return tweens.length > 0;
     }
     function outCubic(u) { return 1 - Math.pow(1 - u, 3); }
+    function inCubic(u) { return u * u * u; }
     function outBack(u) { const c = 1.2, c3 = c + 1; return 1 + c3 * Math.pow(u - 1, 3) + c * Math.pow(u - 1, 2); }
 
     function followView(dt): bool {
@@ -440,6 +584,7 @@ Item {
 
     // ------------------------------------------------------------------ opening and resetting
     function prepareOpen(): void {
+        finishMorphs();
         tweens = [];
         if (sim) {
             if (focusCat) closeCategory(false);
@@ -471,6 +616,7 @@ Item {
     }
     // hidden: drop running tweens and stop the frame loop
     function halt(): void {
+        finishMorphs();
         tweens = [];
         burstTween = null;
         hot = false;
@@ -577,6 +723,7 @@ Item {
                 opacity: dimmed ? 0.18 : 1
                 Item { id: favEdgeLayer }
                 Item { id: favOrigin }
+                Item { id: ghostLayer }     // favourites on their way into the centre
             }
         }
 
@@ -631,6 +778,7 @@ Item {
             property real baseOpacity: 0.5
             property real baseHeight: 1
             property int lit: 0                  // search: 1 leads to a match, -1 does not, 0 no search
+            property real fade: 1                // 0..1 while its dot comes or goes
             x: a.x
             y: a.y - height / 2
             width: Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
@@ -640,7 +788,7 @@ Item {
             transformOrigin: Item.Left
             antialiasing: true
             color: lit > 0 ? Qt.lighter(col, 1.12) : col
-            opacity: lit > 0 ? 0.9 : lit < 0 ? baseOpacity * 0.22 : baseOpacity
+            opacity: fade * (lit > 0 ? 0.9 : lit < 0 ? baseOpacity * 0.22 : baseOpacity)
             Rectangle {     // the halo
                 visible: edge.lit > 0
                 anchors.verticalCenter: parent.verticalCenter
@@ -729,10 +877,11 @@ Item {
             property int lit: 0                  // search: 1 match, -1 no match, 0 no search
             property bool hovered: false
             property bool showDesc: false
+            property real fade: 1                // 0..1 while it comes or goes
             readonly property real iconLevel: fav || big ? 1 : g.iconT
             readonly property real iconSize: fav ? 40 : 30
             readonly property Item nameItem: nameText
-            opacity: lit < 0 ? 0.16 : 1
+            opacity: fade * (lit < 0 ? 0.16 : 1)
             z: hovered ? 2 : 0
 
             Rectangle {     // glow: search match or newly installed
@@ -795,7 +944,7 @@ Item {
         for (const layer of [hubEdgeLayer, clusterLayer, favEdgeLayer]) {
             for (const ch of layer.children) ch.destroy();
         }
-        for (const ch of favLayer.children) if (ch !== favEdgeLayer && ch !== favOrigin) ch.destroy();
+        for (const ch of favLayer.children) if (ch !== favEdgeLayer && ch !== favOrigin && ch !== ghostLayer) ch.destroy();
         hoverNode = null;
     }
 
@@ -812,13 +961,14 @@ Item {
                 p.edge = edgeComp.createObject(c.item.edges, { a: c.item.origin, b: p.item, baseHeight: 1, col: e.color, baseOpacity: 0.25 });
             }
         }
-        for (const f of s.favs) {
-            const e = f.entry;
-            f.item = dotComp.createObject(favLayer, { label: e.name, desc: e.desc, icon: e.icon, col: e.color,
-                                                       fav: true, x: f.sx, y: f.sy });
-            f.edge = edgeComp.createObject(favEdgeLayer, { a: favOrigin, b: f.item, baseHeight: 1.5, col: e.color, baseOpacity: 0.45 });
-        }
+        for (const f of s.favs) makeFavItem(f);
         s.awakeList = [];
+    }
+    function makeFavItem(f): void {
+        const e = f.entry;
+        f.item = dotComp.createObject(favLayer, { label: e.name, desc: e.desc, icon: e.icon, col: e.color,
+                                                   fav: true, x: f.sx, y: f.sy });
+        f.edge = edgeComp.createObject(favEdgeLayer, { a: favOrigin, b: f.item, baseHeight: 1.5, col: e.color, baseOpacity: 0.45 });
     }
 
     // ------------------------------------------------------------------ mouse
@@ -891,6 +1041,7 @@ Item {
         onWheel: w => g.zoomAt(w.x, w.y, w.angleDelta.y > 0 ? 1.18 : 1 / 1.18)
 
         onPressed: m => {
+            g.finishMorphs();
             px = m.x; py = m.y; startX = g.goalX; startY = g.goalY; moved = false;
             if (m.button === Qt.RightButton) { panning = g.zoomed; return; }   // the right button never pulls dots
             picked = g.pick(m.x, m.y);
