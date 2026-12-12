@@ -2,6 +2,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 import QtQuick
+import QtQuick.Shapes
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.components as KirigamiComponents
 
@@ -644,6 +645,7 @@ Item {
     // ------------------------------------------------------------------ opening and resetting
     function prepareOpen(): void {
         finishMorphs();
+        settleHover();
         tweens = [];
         if (sim) {
             if (focusCat) closeCategory(false);
@@ -655,6 +657,7 @@ Item {
             hot = false;
         }
         setHover(null);
+        settleHover();
         fitGoal();
         viewS = goalS; viewX = goalX; viewY = goalY;
         burstS = 0.05; burstO = 0.07;
@@ -676,6 +679,7 @@ Item {
     // hidden: drop running tweens and stop the frame loop
     function halt(): void {
         finishMorphs();
+        settleHover();
         tweens = [];
         burstTween = null;
         hot = false;
@@ -743,17 +747,96 @@ Item {
     }
 
     // ------------------------------------------------------------------ hover
+    // What can be clicked answers the pointer quietly: an app or favourite gets a faint glow round its
+    // icon and name and its line brightens a little; a category or the centre brightens a little, with
+    // its line. All of it fades in and out: hoverT (0..1) on the item, moved in the frame loop.
     function setHover(n): void {
         if (n === hoverNode) return;
-        if (hoverNode && hoverNode.item && (hoverNode.kind === 2 || hoverNode.kind === 3)) { hoverNode.item.hovered = false; hoverNode.item.showDesc = false; }
+        lightHover(hoverNode, false);
         hoverNode = n;
-        if (n && n.item && (n.kind === 2 || n.kind === 3)) { n.item.hovered = true; descTimer.restart(); }
+        lightHover(n, true);
+        if (n && n.item && (n.kind === 2 || n.kind === 3)) descTimer.restart();
         else descTimer.stop();
+    }
+    function lightHover(n, on): void {
+        const it = !n ? null : n.kind === 0 ? hubItem : n.item;
+        if (!it) return;
+        const isDot = it.showDesc !== undefined;
+        it.hovered = on;
+        if (on && isDot) { it.showDesc = false; it.descT = 0; }
+        cancelTween(it.hoverTween);
+        it.hoverTween = tween(it.hoverT, on ? 1 : 0, on ? 160 : 260, outCubic, v => it.hoverT = v, () => {
+            it.hoverTween = null;
+            if (!on && isDot) it.showDesc = false;
+        }, true);
+        if (it.hoverTween) it.hoverTween.hover = true;
+    }
+    // the hover fades jump to their end: before the tweens are dropped, and before items are rebuilt
+    function settleHover(): void {
+        const fades = tweens.filter(tw => tw.hover);
+        if (!fades.length) return;
+        tweens = tweens.filter(tw => !tw.hover);
+        for (const tw of fades) { tw.set(tw.to); if (tw.done) tw.done(); }
     }
     Timer {
         id: descTimer
         interval: 500
-        onTriggered: if (g.hoverNode && g.hoverNode.item) g.hoverNode.item.showDesc = true
+        onTriggered: {
+            const it = g.hoverNode && g.hoverNode.item;
+            if (!it) return;
+            it.showDesc = true;
+            const tw = g.tween(0, 1, 180, g.outCubic, v => it.descT = v, null, true);
+            if (tw) tw.hover = true;
+        }
+    }
+
+    readonly property color glowColor: Qt.rgba(accent.r, accent.g, accent.b, 0.045)
+
+    // The glow under the pointer, as { cx, cy, paths }: a round halo behind the icon that flows into a
+    // pill behind the name (the smooth union of a circle and a capsule), whether the name sits beside
+    // the icon or under it. The outer outline is walked in even steps along the edge of that shape, each
+    // step pulled back onto it by its distance field; two more outlines 2 and 4 px further in give the
+    // glow a soft edge. Worked out for the hovered dot only, again each frame of a zoom.
+    function glowOutline(d, t) {
+        const R = 4.5 + (d.iconSize / 2 - 4.5) * d.iconLevel + 8;
+        const h = t.implicitHeight * 0.36 + 7, ty = t.y + t.implicitHeight / 2;
+        let xa = t.x + h - 6, xb = t.x + t.implicitWidth - h + 6;
+        if (xa > xb) xa = xb = (xa + xb) / 2;
+        const k = 16;
+        const dc = (x, y) => Math.hypot(x, y) - R;
+        const dp = (x, y) => Math.hypot(x - Math.max(xa, Math.min(xb, x)), y - ty) - h;
+        const sdf = (x, y) => {
+            const c = dc(x, y), p = dp(x, y), m = Math.max(k - Math.abs(c - p), 0) / k;   // smooth minimum
+            return Math.min(c, p) - m * m * k / 4;
+        };
+        // the point deepest inside both, on the way from the icon's centre to the nearest point of the
+        // pill's spine
+        const nx = Math.max(xa, Math.min(xb, 0));
+        let cx = 0, cy = 0, deepest = 1e9;
+        for (let i = 0; i <= 40; i++) {
+            const x = nx * i / 40, y = ty * i / 40, v = Math.max(dc(x, y), dp(x, y));
+            if (v < deepest) { deepest = v; cx = x; cy = y; }
+        }
+        const grad = (x, y) => {
+            const gx = sdf(x + 0.5, y) - sdf(x - 0.5, y), gy = sdf(x, y + 0.5) - sdf(x, y - 0.5);
+            const n = Math.hypot(gx, gy) || 1;
+            return [gx / n, gy / n];
+        };
+        // start straight above the point deepest inside both
+        let lo = 0, hi = 4;
+        while (hi < 1000 && sdf(cx, cy - hi) < 0) { lo = hi; hi += 4; }
+        for (let j = 0; j < 10; j++) { const mid = (lo + hi) / 2; if (sdf(cx, cy - mid) < 0) lo = mid; else hi = mid; }
+        const step = 2.5, x0 = cx, y0 = cy - lo, paths = [[], [], []];
+        let x = x0, y = y0;
+        for (let i = 0; i < 2000; i++) {
+            const n = grad(x, y);
+            for (let l = 0; l < 3; l++) paths[l].push(Qt.point(x - n[0] * 2 * l, y - n[1] * 2 * l));
+            x += -n[1] * step; y += n[0] * step;             // along the edge
+            for (let j = 0; j < 2; j++) { const v = sdf(x, y); x -= n[0] * v; y -= n[1] * v; }   // back onto it
+            if (i > 8 && Math.hypot(x - x0, y - y0) < step) break;
+        }
+        for (const p of paths) p.push(p[0]);
+        return { cx: cx, cy: cy, paths: paths };
     }
 
     // ------------------------------------------------------------------ items
@@ -788,6 +871,9 @@ Item {
 
         Item {
             id: hubItem
+            property bool hovered: false
+            property real hoverT: 0              // 0..1, follows hovered with a short fade (see lightHover)
+            property var hoverTween: null
             x: g.cx
             y: g.cy
             opacity: g.focusCat ? 0.3 : 1
@@ -798,14 +884,14 @@ Item {
                     readonly property real r: 70 + index * 13
                     x: -r; y: -r; width: r * 2; height: r * 2; radius: r
                     color: g.accent
-                    opacity: 0.10 / (index + 1)
+                    opacity: (0.10 + 0.04 * hubItem.hoverT) / (index + 1)
                 }
             }
             Rectangle {
                 x: -60; y: -60; width: 120; height: 120; radius: 60
                 color: Qt.darker(g.accent, 2.6)
-                border.color: Qt.lighter(g.accent, 1.3)
-                border.width: 4
+                border.color: Qt.lighter(g.accent, 1.3 + 0.12 * hubItem.hoverT)
+                border.width: 4 + 0.5 * hubItem.hoverT
             }
             KirigamiComponents.Avatar {
                 x: -54; y: -54; width: 108; height: 108
@@ -837,17 +923,20 @@ Item {
             property real baseOpacity: 0.5
             property real baseHeight: 1
             property int lit: 0                  // search: 1 leads to a match, -1 does not, 0 no search
+            // under the pointer the line to that dot, favourite or category brightens a little
+            readonly property real hoverT: b && b.hoverT ? b.hoverT : 0
+            readonly property real shine: lit > 0 ? 1 : 0.4 * hoverT    // 1: as lit as a search makes it
             property real fade: 1                // 0..1 while its dot comes or goes
             x: a.x
             y: a.y - height / 2
             width: Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
             // a lit line stays a hairline: a little thicker and brighter, with a faint halo
-            height: lit > 0 ? baseHeight + 0.4 : baseHeight
+            height: baseHeight + 0.4 * shine
             rotation: Math.atan2(b.y - a.y, b.x - a.x) * 57.29578
             transformOrigin: Item.Left
             antialiasing: true
-            color: lit > 0 ? Qt.lighter(col, 1.12) : col
-            opacity: fade * (lit > 0 ? 0.9 : lit < 0 ? baseOpacity * 0.22 : baseOpacity)
+            color: shine > 0 ? Qt.lighter(col, 1 + 0.12 * shine) : col
+            opacity: fade * ((lit < 0 ? baseOpacity * 0.22 : baseOpacity) * (1 - shine) + 0.9 * shine)
             Rectangle {     // the halo
                 visible: edge.lit > 0
                 anchors.verticalCenter: parent.verticalCenter
@@ -870,6 +959,9 @@ Item {
             property real r
             property bool opened: false
             property bool dimmed: false
+            property bool hovered: false
+            property real hoverT: 0              // 0..1, follows hovered with a short fade (see lightHover)
+            property var hoverTween: null
             readonly property Item origin: originItem
             readonly property Item labelItem: catLabel
             property alias edges: edgeLayer
@@ -886,14 +978,14 @@ Item {
                     readonly property real gr: cl.r + 7 + index * 8 + (cl.opened ? 10 : 0)
                     x: -gr; y: -gr; width: gr * 2; height: gr * 2; radius: gr
                     color: cl.col
-                    opacity: (cl.opened ? 0.12 : 0.07) / (index + 1)
+                    opacity: (cl.opened ? 0.12 : 0.07) * (1 + 0.6 * cl.hoverT) / (index + 1)
                 }
             }
             Rectangle {
                 x: -cl.r; y: -cl.r; width: 2 * cl.r; height: 2 * cl.r; radius: cl.r
-                color: Qt.darker(cl.col, cl.opened ? 1.15 : 1.7)
-                border.color: Qt.lighter(cl.col, 1.2)
-                border.width: cl.opened ? 4 : 2.5
+                color: Qt.darker(cl.col, cl.opened ? 1.15 : 1.7 - 0.2 * cl.hoverT)
+                border.color: Qt.lighter(cl.col, 1.2 + 0.15 * cl.hoverT)
+                border.width: cl.opened ? 4 : 2.5 + 0.5 * cl.hoverT
             }
             Kirigami.Icon {
                 // drawn at twice the size and scaled down, so it stays sharp when zoomed in
@@ -911,7 +1003,7 @@ Item {
                 font.family: g.fontFamily
                 font.pixelSize: cl.opened ? 24 : 20
                 font.bold: true
-                color: cl.col
+                color: cl.hoverT > 0 ? Qt.lighter(cl.col, 1 + 0.12 * cl.hoverT) : cl.col
                 style: Text.Outline
                 styleColor: "#0b0b14"
             }
@@ -935,14 +1027,17 @@ Item {
             readonly property int nameSide: big ? bigSide : side
             property int lit: 0                  // search: 1 match, -1 no match, 0 no search
             property bool hovered: false
+            property real hoverT: 0              // 0..1, follows hovered with a short fade (see lightHover)
+            property var hoverTween: null
             property bool showDesc: false
+            property real descT: 0               // 0..1 while the description fades in
             property real fade: 1                // 0..1 while it comes or goes
             property bool warm: false            // being drawn once unseen (see drawIconsSoon)
             readonly property real iconLevel: fav || big ? 1 : g.iconT
             readonly property real iconSize: fav ? 40 : 30
             readonly property Item nameItem: nameText
-            opacity: fade * (lit < 0 ? 0.16 : 1)
-            z: hovered ? 2 : 0
+            opacity: fade * (lit < 0 ? 0.16 + 0.84 * hoverT : 1)
+            z: hovered ? 2 : hoverT > 0 ? 1 : 0
 
             Rectangle {     // glow: search match or newly installed
                 visible: dot.lit > 0 || dot.isNew
@@ -950,6 +1045,23 @@ Item {
                 x: -gr; y: -gr; width: gr * 2; height: gr * 2; radius: gr
                 color: dot.lit > 0 ? g.accent : dot.col
                 opacity: dot.lit > 0 ? 0.35 : 0.22
+            }
+            Loader {        // under the pointer: a faint glow round the icon and the name together
+                active: dot.hoverT > 0 && !dot.hushed
+                sourceComponent: Shape {
+                    id: glowShape
+                    preferredRendererType: Shape.CurveRenderer
+                    readonly property var glow: g.glowOutline(dot, nameText)
+                    opacity: dot.hoverT
+                    transform: Scale {
+                        origin.x: glowShape.glow.cx; origin.y: glowShape.glow.cy
+                        xScale: 0.96 + 0.04 * dot.hoverT; yScale: 0.85 + 0.15 * dot.hoverT
+                    }
+                    // three layers, each 2 px smaller than the last: a soft edge
+                    ShapePath { strokeColor: "transparent"; fillColor: g.glowColor; PathPolyline { path: glowShape.glow.paths[0] } }
+                    ShapePath { strokeColor: "transparent"; fillColor: g.glowColor; PathPolyline { path: glowShape.glow.paths[1] } }
+                    ShapePath { strokeColor: "transparent"; fillColor: g.glowColor; PathPolyline { path: glowShape.glow.paths[2] } }
+                }
             }
             Rectangle {
                 visible: dot.iconLevel < 1
@@ -976,13 +1088,13 @@ Item {
                 color: "#ece8f8"
                 style: Text.Outline
                 styleColor: "#0b0b14"
-                opacity: dot.hushed ? 0
-                       : dot.hovered || dot.lit > 0 ? 1
-                       : dot.fav ? 0.8
-                       : (g.dotNames || dot.iconLevel > 0.3 ? 0.5 + 0.4 * dot.iconLevel : 0)
+                readonly property real base: dot.fav ? 0.8 : (g.dotNames || dot.iconLevel > 0.3 ? 0.5 + 0.4 * dot.iconLevel : 0)
+                opacity: dot.hushed ? 0 : dot.lit > 0 ? 1 : base + (1 - base) * dot.hoverT
             }
             Text {
+                id: descText
                 visible: dot.showDesc && dot.desc !== ""
+                opacity: dot.descT * dot.hoverT
                 x: dot.fav ? -width / 2 : dot.nameSide > 0 ? nameText.x : nameText.x + nameText.width - width
                 y: nameText.y + nameText.height
                 width: Math.min(implicitWidth, 300)
@@ -1001,6 +1113,8 @@ Item {
     }
 
     function destroyItems(): void {
+        lightHover(hoverNode, false);
+        settleHover();
         for (const layer of [hubEdgeLayer, clusterLayer, favEdgeLayer]) {
             for (const ch of layer.children) ch.destroy();
         }

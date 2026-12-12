@@ -42,8 +42,16 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
   length whatever KDE's animation speed is.
 - **Lines:** every line has the colour of the category it belongs to: centre to category, centre to
   favourite, category to app. Category colours are spread around the colour wheel so no two look alike.
-- **Newly installed apps** glow softly until they are started for the first time.
-- **Hover:** the name brightens at once; after about half a second a short description appears under it.
+- **Newly installed apps** glow softly in their category's colour. The mark is KDE's own (Kickoff shows
+  the same): an app counts as new when it appears in the menu for the first time, and stops counting when
+  it is started or after three days.
+- **Hover:** whatever can be clicked answers the pointer quietly. An app or favourite (its icon or its
+  name) gets a faint, soft-edged glow in the accent colour: a round halo behind the icon that flows into
+  a pill behind the name, so it follows icon and name whether the name sits beside the icon or under it.
+  Its name brightens and its line brightens a little. After about half a second a short description
+  fades in under the name. A category's dot, rings, name and line to the
+  centre brighten a little; so do the centre's rings (clicking it opens the user's settings).
+  Everything fades in (160 ms) and out (260 ms).
 
 ## Physics
 
