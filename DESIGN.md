@@ -90,6 +90,14 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
   Switch user, Hibernate. Restart, shut down and log out go through KDE's own confirmation screen.
 - No line of key hints, except the first time Fuwa opens; the settings can show it again.
 
+## The taskbar
+
+- Moving the pointer to the bottom edge of the screen shows the panel there. Fuwa's window then leaves
+  out the panel's place (as a maximised window does) and drops below the panels' popups, so tooltips and
+  window previews show; the graph keeps its size and is only cut off at the bottom. Moving the pointer back
+  above the panel covers it again. Clicking a window in the taskbar switches to it, and Fuwa closes as it
+  does for any other window.
+
 ## Menus
 
 - Right-click an app or favourite: add to or remove from favourites; the app's own actions (four, the rest

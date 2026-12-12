@@ -56,8 +56,11 @@ Item {
         ctxMenu.close();
         powerMenu.open = false;
         hintsVisible = !Plasmoid.configuration.hintsSeen;
+        panelShown = false;
         screenX = scr.virtualX;
         screenY = scr.virtualY;
+        screenW = scr.width;
+        screenH = scr.height;
         pickWallpaper();
         win.screen = scr;
         win.x = scr.virtualX;
@@ -144,6 +147,7 @@ Item {
         if (!closing) return;
         closing = false;
         win.hide();
+        panelShown = false;
         graph.halt();
         shown = 0;
         searchField.text = "";
@@ -193,6 +197,8 @@ Item {
     property var shellInfo: ({ desktops: [], kickoffIcon: "", launchers: [] })
     property real screenX: 0
     property real screenY: 0
+    property real screenW: 0
+    property real screenH: 0
     property url wallpaper: ""
 
     readonly property string shellScript: [
@@ -594,6 +600,15 @@ Item {
 
     property bool hintsVisible: false
 
+    // ------------------------------------------------------------------ the taskbar
+    // The pointer at the bottom edge shows the panel: Fuwa's window then leaves out the panel's
+    // place (KWin fits it into the screen minus the panel, as for a maximised window) and drops
+    // from the overlay layer to the panels' own layer, so the panel's tooltips and window
+    // previews show above Fuwa. Fuwa's content keeps the screen's size and is only cut off.
+    // The pointer back over Fuwa covers the panel again.
+    property bool panelShown: false
+    onPanelShownChanged: win.update()       // layer-shell changes take effect with the next frame
+
     // ------------------------------------------------------------------ the window
     // A layer-shell surface above everything, covering one whole screen. Unlike a normal window
     // it goes exactly onto the screen it is given and gets the keyboard without having to be
@@ -605,10 +620,10 @@ Item {
         color: "transparent"
         visible: false
         LayerShell.Window.scope: "fuwa"
-        LayerShell.Window.layer: LayerShell.Window.LayerOverlay
+        LayerShell.Window.layer: fuwa.panelShown ? LayerShell.Window.LayerTop : LayerShell.Window.LayerOverlay
         LayerShell.Window.anchors: LayerShell.Window.AnchorTop | LayerShell.Window.AnchorBottom
                                    | LayerShell.Window.AnchorLeft | LayerShell.Window.AnchorRight
-        LayerShell.Window.exclusionZone: -1
+        LayerShell.Window.exclusionZone: fuwa.panelShown ? 0 : -1
         // Exclusive only until it has the keyboard; then on-demand, so a click on another window
         // takes the keyboard away and Fuwa closes.
         property bool grabbing: true
@@ -624,7 +639,8 @@ Item {
 
         Item {
             id: content
-            anchors.fill: parent
+            width: fuwa.screenW || parent.width       // the screen's size, also while the panel shows
+            height: fuwa.screenH || parent.height
             opacity: fuwa.shown
 
             // while fading out, clicks and the wheel do nothing
@@ -1016,6 +1032,21 @@ Item {
                 font.family: fuwa.fontFamily
                 font.pixelSize: 15
                 color: "#e0b25a"
+            }
+        }
+
+        // Watches the pointer above everything else, without taking anything away from the
+        // items below: the bottom 2 px show the panel, 8 px above the window's (then shorter)
+        // bottom hide it again. Not while a button is held (dragging a dot or the view).
+        Item {
+            anchors.fill: parent
+            HoverHandler {
+                onPointChanged: {
+                    if (fuwa.closing || graph.pressed) return;
+                    const y = point.position.y;
+                    if (!fuwa.panelShown && y >= win.height - 2) fuwa.panelShown = true;
+                    else if (fuwa.panelShown && y < win.height - 8) fuwa.panelShown = false;
+                }
             }
         }
     }

@@ -29,6 +29,7 @@ Item {
     property real speed: 1                  // KDE's animation speed: 1 = normal, 0 = no animations
     property var highlight: null            // while searching: { storageId: true } of the matches
     property bool animateChanges: false     // Fuwa is on screen: a new model shows as motion
+    readonly property bool pressed: mouse.pressed
 
     signal launchRequested(var entry)
     signal contextRequested(var entry, real x, real y)
