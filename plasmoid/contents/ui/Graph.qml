@@ -168,8 +168,6 @@ Item {
         applyHighlight();
         if (before) morphFrom(before);
         if (animateChanges) drawIconsSoon();
-        console.log("Fuwa: graph of " + s.apps.length + " apps, " + s.favs.length + " favourites, layout " + lay.ms
-                    + " ms, " + lay.overlaps + " overlaps left");
     }
 
     // Favourites sit on a ring a third of the way from the centre to the categories, each in the
@@ -492,12 +490,8 @@ Item {
     property bool iconsDrawn: false
     property var warmQueue: []
     property var warmBatch: []
-    // the slowest frame while Fuwa is on screen, for the log when it closes
-    property int slowestMs: 0
-    property real slowestZoom: 1
     onAnimateChangesChanged: {
         if (animateChanges) {
-            slowestMs = 0;
             drawIconsSoon();
         } else {
             stopDrawingIcons();
@@ -554,10 +548,6 @@ Item {
 
     function frame(): void {
         const t = Date.now();
-        if (t - lastT > slowestMs) {
-            slowestMs = t - lastT;
-            slowestZoom = zoomRel;
-        }
         const dt = Math.min(100, t - lastT);
         lastT = t;
         let busy = runTweens(t);

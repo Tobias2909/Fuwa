@@ -35,7 +35,7 @@ Item {
 
     // ------------------------------------------------------------------ open and close
     function toggle(): void {
-        if (win.visible && !closing) close("shortcut");
+        if (win.visible && !closing) close();
         else open();
     }
 
@@ -72,7 +72,6 @@ Item {
         // next frame. The fade starts once the first frame is on screen (startOpening).
         shown = 0.003;
         awaitingFirstFrame = true;
-        openT0 = Date.now();
         firstFrameGuard.restart();
         win.grabbing = true;
         win.show();
@@ -87,10 +86,6 @@ Item {
     property bool closing: false
     property var shownTween: null
     property bool awaitingFirstFrame: false
-    property real openT0: 0
-    property real animT0: 0
-    property real firstFrameMs: 0
-    property int openFrames: -1             // frames counted during the opening, -1 = not counting
 
     function fadeTo(target, ms, done): void {
         graph.cancelTween(shownTween);
@@ -103,15 +98,8 @@ Item {
     function startOpening(): void {
         awaitingFirstFrame = false;
         firstFrameGuard.stop();
-        firstFrameMs = Date.now() - openT0;
-        animT0 = Date.now();
-        openFrames = 0;
         graph.playOpening();
-        fadeTo(1, 180, () => {
-            console.log("Fuwa: opened; first frame after " + firstFrameMs + " ms, then " + openFrames
-                        + " frames in " + (Date.now() - animT0) + " ms, accent " + accent);
-            openFrames = -1;
-        });
+        fadeTo(1, 180);
     }
 
     // if the first frame never reports back, open anyway rather than stay invisible
@@ -122,21 +110,15 @@ Item {
     }
     Connections {
         target: win
-        enabled: fuwa.awaitingFirstFrame || fuwa.openFrames >= 0
-        function onFrameSwapped(): void {
-            if (fuwa.awaitingFirstFrame) fuwa.startOpening();
-            else fuwa.openFrames++;
-        }
+        enabled: fuwa.awaitingFirstFrame
+        function onFrameSwapped(): void { fuwa.startOpening(); }
     }
 
-    function close(why): void {
+    function close(): void {
         if (!win.visible || closing) return;
-        console.log("Fuwa: closing (" + (why || "launch") + "); slowest frame " + graph.slowestMs + " ms at zoom "
-                    + graph.slowestZoom.toFixed(2) + "x, icons " + (graph.iconsDrawn ? "drawn before" : "not drawn yet"));
         closing = true;
         awaitingFirstFrame = false;
         firstFrameGuard.stop();
-        openFrames = -1;
         ctxMenu.close();
         powerMenu.open = false;
         if (hintsVisible) Plasmoid.configuration.hintsSeen = true;
@@ -170,7 +152,7 @@ Item {
         else if (powerMenu.open) powerMenu.open = false;
         else if (searching) searchField.text = "";
         else if (graph.zoomed || graph.focusCat) graph.zoomOut();
-        else close("Esc");
+        else close();
     }
 
     // ------------------------------------------------------------------ D-Bus
@@ -633,9 +615,8 @@ Item {
                                                             : LayerShell.Window.KeyboardInteractivityOnDemand
         LayerShell.Window.activateOnShow: true
         onActiveChanged: {
-            console.log("Fuwa: window active " + active + " (visible " + visible + ", grabbing " + grabbing + ", closing " + fuwa.closing + ")");
             if (active) grabbing = false;
-            else if (visible && !grabbing) fuwa.close("lost the keyboard");
+            else if (visible && !grabbing) fuwa.close();
         }
 
         Item {
@@ -716,7 +697,7 @@ Item {
                 onContextRequested: (e, x, y) => fuwa.appMenu(e, x, y)
                 onCategoryContextRequested: (e, x, y) => fuwa.categoryMenu(e, x, y)
                 onEmptyContextRequested: (x, y) => fuwa.emptyMenu(x, y)
-                onCloseRequested: fuwa.close("click on empty space")
+                onCloseRequested: fuwa.close()
                 onHubClicked: { fuwa.close(); KCM.KCMLauncher.openSystemSettings("kcm_users"); }
             }
 
