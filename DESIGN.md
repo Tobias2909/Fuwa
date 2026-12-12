@@ -25,8 +25,12 @@ Everything Kickoff is used for can be done from Fuwa; Kickoff itself stays insta
   not dots; search finds them. They stand in the order and shape an opened category has, only closer
   together: 10 or more apps on a ring read A-Z clockwise from 12 o'clock, fewer on a spiral read down
   the right side and up the left. On a ring every name has a line of its own on its side, so it also
-  reads in order from top to bottom; the ring grows taller when a side needs more lines. Zooming in
-  with the wheel shows what clicking the category shows.
+  reads in order from top to bottom; the ring grows taller when a side needs more lines. From 48 apps a
+  ring is braided: down the right side and up the left the apps take turns on two rows of dots one icon
+  apart, outer names pointing out and inner names pointing in, so the eye zig-zags A-Z along the dots.
+  The inner names fill the middle a ring leaves empty, so a braid is half as tall as a ring and sits as
+  close round its category as its inner names allow. Zooming in with the wheel shows what clicking the
+  category shows.
 - **Favourites:** the same list as Kickoff's (KDE stores it; changing it in either changes both). They sit
   on a ring a third of the way from the centre to the categories, each in the direction of its own
   category. Where several want the same spot they slide along the ring, packed closely. Shown as plain app

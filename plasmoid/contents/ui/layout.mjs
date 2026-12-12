@@ -28,6 +28,9 @@ const GAP = 3;
 const RING_MIN = 10;        // fewer apps would stand too far apart on a ring: they keep the spiral
 const OVERVIEW = 0.5;       // the overview's places are an opened category's, scaled by this
 const SQUASH = 0.8;         // places are squashed to this much of their height
+const BRAID_MIN = 48;       // from this many apps a ring is braided (see braidPlaces)
+const BRAID_GAP = 40;       // between the two rows of dots of a braid: an icon (34 px) and some air
+const BRAID_BOW = 0.12;     // how much a braid's rows bend in at the top and bottom
 const RING_LINE = 42;       // the least height between two neighbours on one side of an opened ring:
                             // an icon (34 px) and some air; the overview's half of it, 21, is a line
                             // of text (19 px) and some air
@@ -77,14 +80,18 @@ function appBox(x, y, w, side, lineH, open) {
                     : [x - gap - w - 14, top, x + body, bottom];
 }
 
-// The places round an opened category for its n apps (alphabetical), relative to it, each [x, y]:
-// with RING_MIN apps or more a closed ring (ringPlaces); fewer apps: a spiral outwards from
-// 12 o'clock, handed out the way the names are read, down the right side and then up the left side
-// (by height, not by angle: names stand beside their dots). The overview has the same places
-// scaled by k (OVERVIEW), so zooming in shows the order and the shape that opening shows.
-function places(n, k, hub) {
+// The places round an opened category for its n apps (alphabetical), relative to it, each
+// [x, y, side of the name]: with BRAID_MIN apps or more a braid (braidPlaces), with RING_MIN or more a
+// closed ring (ringPlaces); fewer apps: a spiral outwards from 12 o'clock, handed out the way the
+// names are read, down the right side and then up the left side (by height, not by angle: names
+// stand beside their dots). The overview has the same places scaled by k (OVERVIEW), so zooming in
+// shows the order and the shape that opening shows; only a braid is a little wider in the overview,
+// where its names take relatively more room (w: the names' widths).
+function places(n, k, hub, w) {
+    if (n >= BRAID_MIN)
+        return braidPlaces(n, hub, w, k).map(p => [p[0] * k, p[1] * k, p[2]]);
     if (n >= RING_MIN)
-        return ringPlaces(n, hub).map(p => [p[0] * k, p[1] * k]);
+        return ringPlaces(n, hub).map(p => [p[0] * k, p[1] * k, p[0] < 0 ? -1 : 1]);
     const s = { r0: 140, ring: 66, arc: 58 };
     const out = [];
     let th = 0;
@@ -95,7 +102,65 @@ function places(n, k, hub) {
     }
     const key = p => p[0] >= 0 ? p[1] : 1e6 - p[1];
     out.sort((p, q) => key(p) - key(q));
-    return out.map(p => [p[0] * k, p[1] * SQUASH * k]);
+    return out.map(p => [p[0] * k, p[1] * SQUASH * k, p[0] < 0 ? -1 : 1]);
+}
+
+// A ring of many apps, braided: down the right side and up the left the apps take turns on two rows
+// of dots side by side, the outer row's names pointing out and the inner row's pointing in, so the eye
+// zig-zags along the dots: A out, B in, C out. Neighbours are half a line apart, which makes a braid
+// half as tall as a ring; the inner names fill the middle a ring leaves empty, and that sets its width:
+// each clears the category's circle and name. The overview and the opened category each get the width
+// their own names need (names keep their size when the overview halves the distances, so the overview's
+// braid is relatively wider), and each side puts the parity with the shorter names inside (as the overview
+// sees it, so a name keeps its side when its category opens).
+// The rows bow like brackets, x = A (1 - BRAID_BOW (y/B)^2): gently enough that a row never bends
+// into the other one between two neighbours.
+// Returns [x, y, side] in opened units; k is OVERVIEW or 1.
+function braidPlaces(n, hub, w, k) {
+    const h = RING_LINE / 2;
+    const nr = Math.ceil(n / 2);
+    const sides = [{ idx: Array.from({ length: nr }, (_, i) => i), sign: 1 },
+                   { idx: Array.from({ length: n - nr }, (_, i) => n - 1 - i), sign: -1 }];   // top to bottom
+    const B = (nr - 1) * h / 2 + h;
+    const f = y => 1 - BRAID_BOW * (y / B) * (y / B);       // as in railX
+    // how far from the middle line a name box from y0 to y1 must stay: the circle, the name, 4 px
+    const clear = (y0, y1, R, lw, ly0, ly1) => {
+        const yc = Math.max(y0, Math.min(0, y1));
+        let c = Math.abs(yc) < R ? Math.sqrt(R * R - yc * yc) : 0;
+        if (y1 > ly0 && y0 < ly1) c = Math.max(c, lw / 2 + 3);
+        return c + 4;
+    };
+    // the width the inner name of app j at height y asks for, in opened units
+    const need = (j, y, kk) => {
+        if (kk < 1) {    // overview (half size): box from the dot 23 + w towards the middle, 10 up, 11 down
+            const yo = y / 2;
+            const ov = clear(yo - 10, yo + 11, hub.r + 10, hub.lw, hub.r + 5, hub.r + 6 + hub.lh);
+            return 2 * (ov + 23 + w[j] + BRAID_GAP / 4) / f(y);
+        }               // opened: 34 + w, the circle r + 16 and the bigger name
+        const op = clear(y - 17, y + 17, hub.r + 16, hub.lwOpen, hub.r + 5, hub.r + 6 + hub.lhOpen);
+        return (op + 34 + w[j] + BRAID_GAP / 2) / f(y);
+    };
+    const spots = [];
+    let A = 0;
+    for (const sd of sides) {
+        const half = (sd.idx.length - 1) * h / 2;
+        const rows = sd.idx.map((j, i) => ({ j: j, y: -half + i * h, t: sd.sign > 0 ? i : sd.idx.length - 1 - i }));
+        const widest = (par, kk) => Math.max(0, ...rows.filter(r => r.t % 2 === par).map(r => need(r.j, r.y, kk)));
+        // the parity with the shorter names goes inside; the overview chooses, so no name changes side
+        const par = widest(1, OVERVIEW) <= widest(0, OVERVIEW) ? 1 : 0;
+        A = Math.max(A, widest(par, k));
+        for (const r of rows)
+            spots.push({ k: r.j, y: r.y, sign: sd.sign, inner: r.t % 2 === par });
+    }
+    const out = new Array(n);
+    for (const sp of spots)
+        out[sp.k] = [railX({ A: A, B: B, gap: BRAID_GAP }, sp.sign, sp.inner, sp.y), sp.y, sp.inner ? -sp.sign : sp.sign];
+    return out;
+}
+
+// x of a braid's row at height y: on the side sign (1 right, -1 left), the inner or the outer row
+function railX(rows, sign, inner, y) {
+    return sign * (rows.A * (1 - BRAID_BOW * (y / rows.B) * (y / rows.B)) + (inner ? -1 : 1) * rows.gap / 2);
 }
 
 // A ring of n apps on an ellipse round the category, read clockwise from 12 o'clock: A just right of
@@ -189,6 +254,14 @@ function readingOrder(xs, ys, line) {
     return side(right, true).concat(side(left, false));
 }
 
+// The spots by height: down the right side, then up the left (a braid zig-zags between its rows).
+function heightOrder(xs, ys) {
+    const right = [], left = [];
+    for (let i = 0; i < xs.length; i++)
+        (xs[i] < 0 ? left : right).push(i);
+    return right.sort((i, j) => ys[i] - ys[j]).concat(left.sort((i, j) => ys[j] - ys[i]));
+}
+
 // The spots of a ring, clockwise from 12 o'clock: the way a ring is read.
 function clockOrder(xs, ys) {
     const clock = i => (Math.atan2(xs[i], -ys[i]) + 2 * Math.PI) % (2 * Math.PI);
@@ -196,13 +269,14 @@ function clockOrder(xs, ys) {
 }
 
 // Hand the spots the apps of A now stand on out again, A-Z in reading order (A is alphabetical);
-// ring: round it clockwise instead.
-function redeal(A, xk, yk, line, ring) {
-    const xs = A.map(a => a[xk]), ys = A.map(a => a[yk]);
-    const o = ring ? clockOrder(xs, ys) : readingOrder(xs, ys, line);
+// ring: round it clockwise instead; "braid": by height, each spot keeping its name side sk.
+function redeal(A, xk, yk, line, ring, sk) {
+    const xs = A.map(a => a[xk]), ys = A.map(a => a[yk]), ss = sk ? A.map(a => a[sk]) : null;
+    const o = ring === "braid" ? heightOrder(xs, ys) : ring ? clockOrder(xs, ys) : readingOrder(xs, ys, line);
     for (let k = 0; k < A.length; k++) {
         A[k][xk] = xs[o[k]];
         A[k][yk] = ys[o[k]];
+        if (ss) A[k][sk] = ss[o[k]];        // a braid's spot keeps its name side
     }
 }
 
@@ -232,13 +306,15 @@ WorkerScript.onMessage = function (m) {
         big.push(c);
         cats.push(c);
         springs.push([hub, c, 480, 0.08]);
-        const hubParts = { r: mc.r, lw: mc.lw, lh: G.catLabelH };
-        const S = places(mc.w.length, OVERVIEW, hubParts), F = places(mc.w.length, 1, hubParts);
+        const hubParts = { r: mc.r, lw: mc.lw, lh: G.catLabelH, lwOpen: mc.lwOpen, lhOpen: G.catLabelHOpen };
+        const S = places(mc.w.length, OVERVIEW, hubParts, mc.w), F = places(mc.w.length, 1, hubParts, mc.w);
         c.ring = mc.w.length >= RING_MIN;
+        c.braid = mc.w.length >= BRAID_MIN;
+        c.deal = c.braid ? "braid" : c.ring;            // how its spots are dealt out A-Z
         for (let k = 0; k < mc.w.length; k++) {
             const d = Math.sqrt(S[k][0] * S[k][0] + S[k][1] * S[k][1]);
             const p = { x: c.x + S[k][0], y: c.y + S[k][1], vx: 0, vy: 0, q: 1, cat: c, w: mc.w[k],
-                        sx: S[k][0], sy: S[k][1], fx: F[k][0], fy: F[k][1] };
+                        sx: S[k][0], sy: S[k][1], side: S[k][2], fx: F[k][0], fy: F[k][1], fside: F[k][2] };
             c.apps.push(p);
             all.push(p);
             springs.push([c, p, d, 0.25]);
@@ -290,11 +366,11 @@ WorkerScript.onMessage = function (m) {
             a.ox = c.ring ? a.sx : a.x - c.x;
             a.oy = c.ring ? a.sy : a.y - c.y;
         }
-        redeal(c.apps, "ox", "oy", G.lineH, c.apps.length >= RING_MIN);   // step 1 pushed dots past each other
+        redeal(c.apps, "ox", "oy", G.lineH, c.deal, c.braid ? "side" : null);   // step 1 pushed dots past each other
         for (const a of c.apps) {
             a.tx = a.ox;
             a.ty = a.oy;
-            a.side = a.ox < 0 ? -1 : 1;
+            if (!c.braid) a.side = a.ox < 0 ? -1 : 1;
             apps.push(a);
         }
     }
@@ -369,7 +445,7 @@ WorkerScript.onMessage = function (m) {
             for (const a of apps) {
                 a.ox += (a.tx - a.ox) * pull;
                 a.oy += (a.ty - a.oy) * pull;
-                sideFor(a, a.ox);
+                if (!a.cat.braid) sideFor(a, a.ox);
             }
             for (const c of cats) {
                 c.x += (c.px - c.x) * pull * 0.25;
@@ -403,11 +479,11 @@ WorkerScript.onMessage = function (m) {
     settle(500, 160);
     for (let r = 0; r < 2; r++) {   // the passes moved dots past each other: deal the spots out again
         for (const c of cats)
-            redeal(c.apps, "ox", "oy", G.lineH, c.apps.length >= RING_MIN);
+            redeal(c.apps, "ox", "oy", G.lineH, c.deal, c.braid ? "side" : null);
         for (const a of apps) {
             a.tx = a.ox;
             a.ty = a.oy;
-            a.side = a.ox < 0 ? -1 : 1;
+            if (!a.cat.braid) a.side = a.ox < 0 ? -1 : 1;
         }
         settle(300, 0);
     }
@@ -421,7 +497,7 @@ WorkerScript.onMessage = function (m) {
             for (const a of A) {
                 a.tfx = a.fx;
                 a.tfy = a.fy;
-                a.fside = a.fx < 0 ? -1 : 1;
+                if (!c.braid) a.fside = a.fx < 0 ? -1 : 1;
             }
             for (let t = 0; t < rounds; t++) {
                 const pull = t < pullRounds ? 0.04 * (1 - t / pullRounds) : 0;
@@ -442,8 +518,10 @@ WorkerScript.onMessage = function (m) {
                     if (d) { hits++; a.fx += d[0]; a.fy += d[1]; }
                     a.fx += (a.tfx - a.fx) * pull;
                     a.fy += (a.tfy - a.fy) * pull;
-                    if (a.fx > 6) a.fside = 1;
-                    else if (a.fx < -6) a.fside = -1;
+                    if (!c.braid) {         // a braid's names keep their sides
+                        if (a.fx > 6) a.fside = 1;
+                        else if (a.fx < -6) a.fside = -1;
+                    }
                 }
                 if (t > pullRounds && hits === 0)
                     break;
@@ -451,7 +529,7 @@ WorkerScript.onMessage = function (m) {
         };
         resolve(400, 120);
         for (let r = 0; r < 2; r++) {
-            redeal(A, "fx", "fy", G.lineH, A.length >= RING_MIN);
+            redeal(A, "fx", "fy", G.lineH, c.deal, c.braid ? "fside" : null);
             resolve(200, 0);
         }
         const ext = { l: -circle, t: -circle, r: circle, b: lab[3] };

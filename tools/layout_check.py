@@ -3,13 +3,15 @@
 """Offline check of the graph layout (plasmoid/contents/ui/layout.mjs).
 
 Runs the layout the way Fuwa's WorkerScript does, in a plain QJSEngine, on made-up categories sized
-like a real menu, and checks the result independently of the layout's own bookkeeping:
+like a real menu, and once more with one category big enough to be braided, and checks the result
+independently of the layout's own bookkeeping:
 
   - overlaps: names against names, against category circles and names, against the favourites
     round the centre, and off the screen (overview); names against names (each opened category)
   - order: apps out of A-Z order, i.e. how many would have to move (spirals: down the right side,
     then up the left; rings, in the overview and opened: clockwise from 12 o'clock, and also by
-    height on each side, as the names are read: the worse of the two counts)
+    height on each side, as the names are read: the worse of the two counts; braids: strictly by
+    the height of the dots, down the right side and up the left, as the zig-zag is read)
   - how long the layout took
 
     python3 -I tools/layout_check.py [seed ...]        (default: seeds 1-8)
@@ -23,16 +25,18 @@ from PySide6.QtQml import QJSEngine
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = open(os.path.join(HERE, "..", "plasmoid", "contents", "ui", "layout.mjs")).read()
 RING_MIN = int(re.search(r"const RING_MIN = (\d+)", SRC).group(1))
+BRAID_MIN = int(re.search(r"const BRAID_MIN = (\d+)", SRC).group(1))
 SIZES = [17, 18, 6, 2, 22, 11, 3, 31, 25, 2]          # apps per category, like a real menu
+BIG_SIZES = SIZES[:7] + [60] + SIZES[8:]               # the same with one category braided
 W, H, CX, CY, LINE = 2560, 1440, 1280, 770, 17
 FAV_A, FAV_B = 350, 215
 
 
-def make_input(seed):
+def make_input(seed, sizes=None):
     rnd = random.Random(seed)
     cw = 7.8                                            # 13 px font, average advance
     cats = [{"r": 22 + n ** 0.5 * 4.2, "lw": rnd.randint(4, 11) * 12.0, "lwOpen": rnd.randint(4, 11) * 14.5,
-             "w": [rnd.randint(4, 30) * cw for _ in range(n)]} for n in SIZES]
+             "w": [rnd.randint(4, 30) * cw for _ in range(n)]} for n in sizes or SIZES]
     return {"serial": 1, "width": W, "height": H, "cx": CX, "cy": CY,
             "geo": {"lineH": LINE, "catLabelH": 26, "catLabelHOpen": 31, "favA": FAV_A, "favB": FAV_B},
             "cats": cats}
@@ -112,6 +116,12 @@ def by_height(apps, sk, xk, yk):                        # down the right side, u
     return side(right, True) + side(left, False)
 
 
+def by_dot_height(apps, xk, yk):                        # a braid: its names point both ways
+    right = sorted((k for k, a in enumerate(apps) if a[xk] >= 0), key=lambda k: apps[k][yk])
+    left = sorted((k for k, a in enumerate(apps) if a[xk] < 0), key=lambda k: -apps[k][yk])
+    return right + left
+
+
 def clockwise(apps, xk, yk):
     clock = lambda a: (math.atan2(a[xk], -a[yk]) + 2 * math.pi) % (2 * math.pi)
     return [k for k, _ in sorted(enumerate(apps), key=lambda t: clock(t[1]))]
@@ -125,6 +135,8 @@ def check_order(res):
             continue
         ring = len(apps) >= RING_MIN
         def out_of_order(sk, xk, yk):
+            if len(apps) >= BRAID_MIN:
+                return len(apps) - longest_run(by_dot_height(apps, xk, yk))
             n = len(apps) - longest_run(by_height(apps, sk, xk, yk))
             return max(n, len(apps) - longest_run(clockwise(apps, xk, yk))) if ring else n
         over += out_of_order("side", "ox", "oy")
@@ -136,15 +148,16 @@ def main():
     seeds = [int(s) for s in sys.argv[1:]] or list(range(1, 9))
     app = QCoreApplication([])
     bad = False
-    for seed in seeds:
-        msg = make_input(seed)
-        res, ms = run_layout(msg)
-        o = check_overlaps(res, msg["cats"])
-        over, opened = check_order(res)
-        n = sum(n for n in SIZES if n >= 6)
-        bad |= any(o.values())
-        print(f"seed {seed}: {ms:4.0f} ms | overlaps: " + ", ".join(f"{k} {v}" for k, v in o.items())
-              + f" | out of A-Z order: overview {over} of {n}, opened {opened} of {n}")
+    for what, sizes in (("", SIZES), (f"braid of {max(BIG_SIZES)}, ", BIG_SIZES)):
+        for seed in seeds:
+            msg = make_input(seed, sizes)
+            res, ms = run_layout(msg)
+            o = check_overlaps(res, msg["cats"])
+            over, opened = check_order(res)
+            n = sum(n for n in sizes if n >= 6)
+            bad |= any(o.values())
+            print(f"{what}seed {seed}: {ms:4.0f} ms | overlaps: " + ", ".join(f"{k} {v}" for k, v in o.items())
+                  + f" | out of A-Z order: overview {over} of {n}, opened {opened} of {n}")
     sys.exit(1 if bad else 0)
 
 
