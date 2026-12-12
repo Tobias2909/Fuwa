@@ -644,6 +644,20 @@ Item {
             height: fuwa.screenH || parent.height
             opacity: fuwa.shown
 
+            // Watches the pointer for the taskbar: the bottom 2 px show the panel, 8 px above the
+            // window's (then shorter) bottom hide it again. Not while a button is held (dragging a
+            // dot or the view). It sits on this root rather than on an item above the others: Qt
+            // hands a hover only to the topmost hovered item and its parents, so an item above
+            // would take it from everything below (the graph, the buttons, the results).
+            HoverHandler {
+                onPointChanged: {
+                    if (fuwa.closing || graph.pressed) return;
+                    const y = point.position.y;
+                    if (!fuwa.panelShown && y >= win.height - 2) fuwa.panelShown = true;
+                    else if (fuwa.panelShown && y < win.height - 8) fuwa.panelShown = false;
+                }
+            }
+
             // while fading out, clicks and the wheel do nothing
             MouseArea {
                 anchors.fill: parent
@@ -1036,20 +1050,6 @@ Item {
             }
         }
 
-        // Watches the pointer above everything else, without taking anything away from the
-        // items below: the bottom 2 px show the panel, 8 px above the window's (then shorter)
-        // bottom hide it again. Not while a button is held (dragging a dot or the view).
-        Item {
-            anchors.fill: parent
-            HoverHandler {
-                onPointChanged: {
-                    if (fuwa.closing || graph.pressed) return;
-                    const y = point.position.y;
-                    if (!fuwa.panelShown && y >= win.height - 2) fuwa.panelShown = true;
-                    else if (fuwa.panelShown && y < win.height - 8) fuwa.panelShown = false;
-                }
-            }
-        }
     }
 
     // ------------------------------------------------------------------ development only
