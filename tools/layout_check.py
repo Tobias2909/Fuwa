@@ -7,8 +7,9 @@ like a real menu, and checks the result independently of the layout's own bookke
 
   - overlaps: names against names, against category circles and names, against the favourites
     round the centre, and off the screen (overview); names against names (each opened category)
-  - order: apps out of A-Z order, i.e. how many would have to move (overview and opened spirals:
-    down the right side, then up the left; opened rings: clockwise from 12 o'clock)
+  - order: apps out of A-Z order, i.e. how many would have to move (spirals: down the right side,
+    then up the left; rings, in the overview and opened: clockwise from 12 o'clock, and also by
+    height on each side, as the names are read: the worse of the two counts)
   - how long the layout took
 
     python3 -I tools/layout_check.py [seed ...]        (default: seeds 1-8)
@@ -111,8 +112,8 @@ def by_height(apps, sk, xk, yk):                        # down the right side, u
     return side(right, True) + side(left, False)
 
 
-def clockwise(apps):
-    clock = lambda a: (math.atan2(a["fx"], -a["fy"]) + 2 * math.pi) % (2 * math.pi)
+def clockwise(apps, xk, yk):
+    clock = lambda a: (math.atan2(a[xk], -a[yk]) + 2 * math.pi) % (2 * math.pi)
     return [k for k, _ in sorted(enumerate(apps), key=lambda t: clock(t[1]))]
 
 
@@ -122,9 +123,12 @@ def check_order(res):
         apps = c["apps"]
         if len(apps) < 6:
             continue
-        over += len(apps) - longest_run(by_height(apps, "side", "ox", "oy"))
-        seq = clockwise(apps) if len(apps) >= RING_MIN else by_height(apps, "fside", "fx", "fy")
-        opened += len(apps) - longest_run(seq)
+        ring = len(apps) >= RING_MIN
+        def out_of_order(sk, xk, yk):
+            n = len(apps) - longest_run(by_height(apps, sk, xk, yk))
+            return max(n, len(apps) - longest_run(clockwise(apps, xk, yk))) if ring else n
+        over += out_of_order("side", "ox", "oy")
+        opened += out_of_order("fside", "fx", "fy")
     return over, opened
 
 

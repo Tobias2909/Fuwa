@@ -4,9 +4,10 @@
 
 // Lays the graph out once, off the GUI thread. Coordinates are in the graph's world space.
 //
-// 1. The categories start on an ellipse around the centre, each app on a spiral around its
-//    category, handed out A-Z the way the names are read; a short force simulation pushes the
-//    dots apart.
+// 1. The categories start on an ellipse around the centre, the apps round their category in the
+//    places an opened category has, scaled down (a ring read clockwise for RING_MIN apps or more,
+//    else a spiral read down the right and up the left), handed out A-Z; a short force simulation
+//    pushes the dots apart.
 // 2. The names: every app's name goes on the side of its dot that faces away from its category,
 //    and the dots are moved until no name overlaps another name, a dot, a category (its circle and
 //    its name) or the favourites around the centre. Where two categories' apps collide, the whole
@@ -25,6 +26,11 @@
 
 const GAP = 3;
 const RING_MIN = 10;        // fewer apps would stand too far apart on a ring: they keep the spiral
+const OVERVIEW = 0.5;       // the overview's places are an opened category's, scaled by this
+const SQUASH = 0.8;         // places are squashed to this much of their height
+const RING_LINE = 42;       // the least height between two neighbours on one side of an opened ring:
+                            // an icon (34 px) and some air; the overview's half of it, 21, is a line
+                            // of text (19 px) and some air
 
 // how far box a has to move to clear box b (along the shorter way), or null
 function boxOut(a, b) {
@@ -71,31 +77,94 @@ function appBox(x, y, w, side, lineH, open) {
                     : [x - gap - w - 14, top, x + body, bottom];
 }
 
-// The places round a category for its n apps (alphabetical), relative to it, each [x, y, distance]:
-// a spiral outwards from 12 o'clock, handed out the way the names are read, down the right side and
-// then up the left side (by height, not by angle: names stand beside their dots). open: the wider
-// places of an opened category, with its bigger icons: with RING_MIN apps or more they close a ring
-// round it, as small as the spiral's start, wider where they would stand closer than its spacing.
-// The ring starts half a step past 12 o'clock: A just right of the top and Z just left of it, their
-// names pointing away from each other.
-function places(n, open) {
-    const s = open ? { r0: 140, ring: 66, arc: 58 } : { r0: 64, ring: 40, arc: 30 };
+// The places round an opened category for its n apps (alphabetical), relative to it, each [x, y]:
+// with RING_MIN apps or more a closed ring (ringPlaces); fewer apps: a spiral outwards from
+// 12 o'clock, handed out the way the names are read, down the right side and then up the left side
+// (by height, not by angle: names stand beside their dots). The overview has the same places
+// scaled by k (OVERVIEW), so zooming in shows the order and the shape that opening shows.
+function places(n, k, hub) {
+    if (n >= RING_MIN)
+        return ringPlaces(n, hub).map(p => [p[0] * k, p[1] * k]);
+    const s = { r0: 140, ring: 66, arc: 58 };
     const out = [];
     let th = 0;
-    for (let k = 0; k < n; k++) {
+    for (let i = 0; i < n; i++) {
         const r = s.r0 + s.ring * th / (2 * Math.PI);
-        out.push([Math.cos(th - Math.PI / 2) * r, Math.sin(th - Math.PI / 2) * r, r]);
+        out.push([Math.cos(th - Math.PI / 2) * r, Math.sin(th - Math.PI / 2) * r]);
         th += s.arc / r;
-    }
-    if (open && n >= RING_MIN) {
-        const R = Math.max(s.r0, n * s.arc / (2 * Math.PI));
-        for (let k = 0; k < n; k++) {
-            const a = -Math.PI / 2 + (k + 0.5) * 2 * Math.PI / n;
-            out[k] = [Math.cos(a) * R, Math.sin(a) * R, R];
-        }
     }
     const key = p => p[0] >= 0 ? p[1] : 1e6 - p[1];
     out.sort((p, q) => key(p) - key(q));
+    return out.map(p => [p[0] * k, p[1] * SQUASH * k]);
+}
+
+// A ring of n apps on an ellipse round the category, read clockwise from 12 o'clock: A just right of
+// the top, Z just left of it, their names pointing away from each other; down the right side, up the
+// left. Names stand beside their dots, so on each side every name gets a line of its own: two
+// neighbours on a side are at least RING_LINE apart in height, otherwise as evenly spread round the
+// ring as they can be, and the ellipse grows taller when a side is too short for all its lines.
+// That way the ring reads the same by angle and by height, and nothing has to be pushed later.
+// hub: the category's own circle and name in the overview, { r, lw, lh }; the ring grows (keeping
+// its shape) until they fit inside it, as its lowest lines would otherwise run into the name.
+function ringPlaces(n, hub) {
+    const a0 = Math.max(140, n * 58 / (2 * Math.PI));
+    const b0 = Math.max(a0 * SQUASH, (Math.ceil(n / 2) - 1) * RING_LINE / (2 * Math.cos(Math.PI / n)));
+    // in the overview (half size, where they are tightest): the label's corner, dot and line included
+    const lx = (hub.lw / 2 + 3 + 6 + 2) * 2, ly = (hub.r + 6 + hub.lh + 10 + 2) * 2;
+    let grow = Math.max(1, 1.04 * Math.sqrt((lx / a0) * (lx / a0) + (ly / b0) * (ly / b0)));
+    for (let i = 0; i < 40; i++, grow *= 1.03) {
+        const out = ringAt(n, a0 * grow, b0 * grow);
+        if (!out.some(q => ringHitsHub(q[0] / 2, q[1] / 2, hub)))
+            return out;
+    }
+    return ringAt(n, a0 * grow, b0 * grow);
+}
+
+// does an overview dot at (x, y), with its name pointing away, touch its category's circle or name?
+function ringHitsHub(x, y, hub) {
+    const b = [x - 6, y - 10, x + 6, y + 9];      // the dot and the height of its line
+    const label = [-hub.lw / 2 - 3, hub.r + 5, hub.lw / 2 + 3, hub.r + 6 + hub.lh];
+    return circleOut(b, 0, 0, hub.r + 10) !== null || boxOut(b, label) !== null;
+}
+
+function ringAt(n, a, b) {
+    const step = 2 * Math.PI / n;
+    const nr = Math.ceil(n / 2), nl = n - nr;
+    // the top and bottom dot of a side stay half a step away from the middle line
+    const ymax = b * Math.cos(step / 2);
+    const out = new Array(n);
+    // each side's places from top to bottom: the right side clockwise, the left side the other way
+    const right = Array.from({ length: nr }, (_, i) => i);
+    const left = Array.from({ length: nl }, (_, i) => n - 1 - i);
+    for (const [side, sign] of [[right, 1], [left, -1]]) {
+        const ys = spaced(side.map(k => -b * Math.cos((k + 0.5) * step)), RING_LINE, -ymax, ymax);
+        side.forEach((k, i) => {
+            const v = ys[i] / b;
+            out[k] = [sign * a * Math.sqrt(Math.max(0, 1 - v * v)), ys[i]];
+        });
+    }
+    return out;
+}
+
+// Heights as close to want (ascending) as they can be, least squares, with at least gap between
+// neighbours and all within lo..hi (pool adjacent violators on want[i] - i * gap).
+function spaced(want, gap, lo, hi) {
+    const blocks = [];
+    for (let i = 0; i < want.length; i++) {
+        blocks.push({ sum: want[i] - i * gap, n: 1 });
+        while (blocks.length > 1) {
+            const p = blocks[blocks.length - 2], q = blocks[blocks.length - 1];
+            if (p.sum / p.n <= q.sum / q.n)
+                break;
+            p.sum += q.sum;
+            p.n += q.n;
+            blocks.pop();
+        }
+    }
+    const top = hi - (want.length - 1) * gap, out = [];
+    for (const bl of blocks)
+        for (let j = 0; j < bl.n; j++)
+            out.push(Math.max(lo, Math.min(top, bl.sum / bl.n)) + out.length * gap);
     return out;
 }
 
@@ -163,11 +232,13 @@ WorkerScript.onMessage = function (m) {
         big.push(c);
         cats.push(c);
         springs.push([hub, c, 480, 0.08]);
-        const S = places(mc.w.length, false), F = places(mc.w.length, true);
+        const hubParts = { r: mc.r, lw: mc.lw, lh: G.catLabelH };
+        const S = places(mc.w.length, OVERVIEW, hubParts), F = places(mc.w.length, 1, hubParts);
+        c.ring = mc.w.length >= RING_MIN;
         for (let k = 0; k < mc.w.length; k++) {
-            const d = S[k][2];
+            const d = Math.sqrt(S[k][0] * S[k][0] + S[k][1] * S[k][1]);
             const p = { x: c.x + S[k][0], y: c.y + S[k][1], vx: 0, vy: 0, q: 1, cat: c, w: mc.w[k],
-                        fx: F[k][0], fy: F[k][1] * 0.8 };
+                        sx: S[k][0], sy: S[k][1], fx: F[k][0], fy: F[k][1] };
             c.apps.push(p);
             all.push(p);
             springs.push([c, p, d, 0.25]);
@@ -215,11 +286,11 @@ WorkerScript.onMessage = function (m) {
     for (const c of cats) {
         c.px = c.x;                 // where step 1 put it: a weak pull back keeps the shape
         c.py = c.y;
-        for (const a of c.apps) {
-            a.ox = a.x - c.x;
-            a.oy = a.y - c.y;
+        for (const a of c.apps) {           // a ring starts exactly on its places
+            a.ox = c.ring ? a.sx : a.x - c.x;
+            a.oy = c.ring ? a.sy : a.y - c.y;
         }
-        redeal(c.apps, "ox", "oy", G.lineH);   // step 1 pushed dots past each other
+        redeal(c.apps, "ox", "oy", G.lineH, c.apps.length >= RING_MIN);   // step 1 pushed dots past each other
         for (const a of c.apps) {
             a.tx = a.ox;
             a.ty = a.oy;
@@ -332,7 +403,7 @@ WorkerScript.onMessage = function (m) {
     settle(500, 160);
     for (let r = 0; r < 2; r++) {   // the passes moved dots past each other: deal the spots out again
         for (const c of cats)
-            redeal(c.apps, "ox", "oy", G.lineH);
+            redeal(c.apps, "ox", "oy", G.lineH, c.apps.length >= RING_MIN);
         for (const a of apps) {
             a.tx = a.ox;
             a.ty = a.oy;
