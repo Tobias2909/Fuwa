@@ -34,10 +34,10 @@ Item {
     readonly property bool searching: searchField.text !== ""
 
     // ------------------------------------------------------------------ open and close
-    readonly property bool isOpen: win.visible && !closing
+    readonly property bool isOpen: win.visible && !closing && !warming
 
     function toggle(): void {
-        if (win.visible && !closing) close();
+        if (isOpen) close();
         else open();
     }
 
@@ -49,26 +49,17 @@ Item {
             if (devMode) console.warn("Fuwa: KWin's active screen " + name + ", opening on " + scr.name);
             showOn(scr);
         }, () => showOn(Qt.application.screens[0]));
-        fetchShellInfo();
     }
 
     function showOn(scr): void {
+        endWarmUp();
         if (win.visible) return;
         searchField.text = "";
         ctxMenu.close();
         powerMenu.open = false;
         hintsVisible = !Plasmoid.configuration.hintsSeen;
         panelShown = false;
-        screenX = scr.virtualX;
-        screenY = scr.virtualY;
-        screenW = scr.width;
-        screenH = scr.height;
-        pickWallpaper();
-        win.screen = scr;
-        win.x = scr.virtualX;
-        win.y = scr.virtualY;
-        win.width = scr.width;
-        win.height = scr.height;
+        placeOn(scr);
         graph.prepareOpen();
         // Not 0: the scene graph skips fully transparent items and would only prepare them on the
         // next frame. The fade starts once the first frame is on screen (startOpening).
@@ -80,6 +71,74 @@ Item {
         win.requestActivate();
         searchField.forceActiveFocus();
         if (devMode) devShot.restart();
+    }
+
+    function placeOn(scr): void {
+        screenX = scr.virtualX;
+        screenY = scr.virtualY;
+        screenW = scr.width;
+        screenH = scr.height;
+        pickWallpaper();
+        win.screen = scr;
+        win.x = scr.virtualX;
+        win.y = scr.virtualY;
+        win.width = scr.width;
+        win.height = scr.height;
+    }
+
+    // ------------------------------------------------------------------ made ready in advance
+    // The first time a window is drawn costs far more than later ones: its graphics context, the
+    // pictures of the icons, the letters, the wallpaper's blur. So once a new graph is there (after
+    // login, or when apps came or went) and the shell has been left alone for a moment, the window is
+    // shown once unseen: fully transparent, below all windows, without mouse or keyboard. It draws
+    // everything in small steps (the longest, the first, takes about 0.1 s) and hides again. All of it stays
+    // loaded, so the next opening is as quick as any other. If Fuwa is opened before or during that,
+    // it just opens.
+    property bool warming: false
+    property int warmFrames: 0
+
+    Timer {
+        id: warmTimer
+        interval: 1500
+        onTriggered: fuwa.warmUp()
+    }
+    function warmUp(): void {
+        if (win.visible || !graph.sim || graph.iconsDrawn) return;
+        warming = true;
+        warmFrames = 0;
+        placeOn(Qt.application.screens.find(s => s.name === fuwaApplet.Screen.name) || Qt.application.screens[0]);
+        graph.prepareOpen();
+        graph.burstS = graph.burstO = 1;
+        shown = 0.0015;                     // rounds to 0 in every pixel; 0 itself would not be drawn at all
+        win.grabbing = false;
+        win.show();
+        warmGuard.restart();
+        graph.drawIcons();
+    }
+    function endWarmUp(): void {
+        if (!warming) return;
+        warmGuard.stop();
+        graph.stopDrawingIcons();
+        win.hide();
+        graph.halt();
+        shown = 0;
+        warming = false;
+    }
+    // done when the icons and the wallpaper are drawn, and two frames later
+    Connections {
+        target: win
+        enabled: fuwa.warming
+        function onFrameSwapped(): void {
+            if (!graph.iconsDrawn || wallImg.status === Image.Loading) return;
+            if (++fuwa.warmFrames > 2) fuwa.endWarmUp();
+            else win.update();
+        }
+    }
+    // no frames, e.g. the screen is off: give up, Fuwa then loads what is missing when it opens
+    Timer {
+        id: warmGuard
+        interval: 10000
+        onTriggered: fuwa.endWarmUp()
     }
 
     // 0 = hidden, 1 = shown. The whole window fades with it and the wallpaper blurs in. Opening
@@ -101,7 +160,13 @@ Item {
         awaitingFirstFrame = false;
         firstFrameGuard.stop();
         graph.playOpening();
-        fadeTo(1, 180);
+        // the shell answers on the thread that draws Fuwa: ask when the opening is over
+        fadeTo(1, 180, () => shellInfoTimer.restart());
+    }
+    Timer {
+        id: shellInfoTimer
+        interval: 150
+        onTriggered: fuwa.fetchShellInfo()
     }
 
     // if the first frame never reports back, open anyway rather than stay invisible
@@ -136,6 +201,7 @@ Item {
         graph.halt();
         shown = 0;
         searchField.text = "";
+        if (!graph.iconsDrawn) warmTimer.restart();     // closed before all was drawn
     }
 
     // Meta pressed again while fading out: fade back in
@@ -172,8 +238,8 @@ Item {
 
     // ------------------------------------------------------------------ facts from the shell
     // Wallpapers and screens of all desktops, KDE's accent colour and the apps pinned to
-    // task managers, read through the Plasma shell's scripting interface. It takes about 100 ms,
-    // so it runs in the background; the last answer is kept.
+    // task managers, read through the Plasma shell's scripting interface: at the start and after each
+    // opening. The last answer is kept, so an opening never waits for it.
     property var shellInfo: ({ desktops: [], launchers: [] })
     property real screenX: 0
     property real screenY: 0
@@ -238,6 +304,17 @@ Item {
         const path = best ? wallpaperOf(best) : "";
         const url = path === "" ? "" : (path.startsWith("/") ? "file://" + path : path);
         if (String(wallpaper) !== url) wallpaper = url;
+        wallpaperTimer.stop();
+        if (best && best.plugin === "org.kde.plasma.dynamicwallpaper" && best.cfg.TimingMode === "1") {
+            wallpaperTimer.interval = untilNextSlot(best.cfg);
+            wallpaperTimer.start();
+        }
+    }
+    // The day/night wallpaper changes a few times a day: load the next picture when its time comes, not
+    // when Fuwa is opened.
+    Timer {
+        id: wallpaperTimer
+        onTriggered: fuwa.pickWallpaper()
     }
 
     // Supported: a single picture and the day/night wallpaper with its fixed switch times (its
@@ -249,9 +326,22 @@ Item {
         return "";
     }
 
+    readonly property var daySlots: [["Dawn", "06:00"], ["EarlyMorning", "07:30"], ["Day", "09:00"],
+                                     ["Evening", "18:00"], ["Dusk", "20:00"], ["Night", "22:00"]]
+    // ms until the next switch time (2 s past it)
+    function untilNextSlot(c): int {
+        const now = new Date();
+        let next = 24 * 3600;
+        for (const s of daySlots) {
+            const parts = String(c[s[0] + "Time"] || s[1]).split(":");
+            const at = parseInt(parts[0]) * 3600 + parseInt(parts[1]) * 60
+                       - now.getHours() * 3600 - now.getMinutes() * 60 - now.getSeconds();
+            if (!isNaN(at)) next = Math.min(next, at > 0 ? at : at + 24 * 3600);
+        }
+        return (next + 2) * 1000;
+    }
     function dayNightKey(c): string {
-        const slots = [["Dawn", "06:00"], ["EarlyMorning", "07:30"], ["Day", "09:00"],
-                       ["Evening", "18:00"], ["Dusk", "20:00"], ["Night", "22:00"]];
+        const slots = daySlots;
         const now = new Date(), minutes = now.getHours() * 60 + now.getMinutes();
         let slot = "Night";     // before dawn and after night
         for (const s of slots) {
@@ -595,24 +685,25 @@ Item {
     Window {
         id: win
         title: "Fuwa"
-        flags: Qt.FramelessWindowHint
+        flags: Qt.FramelessWindowHint | (fuwa.warming ? Qt.WindowTransparentForInput : 0)
         color: "transparent"
         visible: false
         LayerShell.Window.scope: "fuwa"
-        LayerShell.Window.layer: fuwa.panelShown ? LayerShell.Window.LayerTop : LayerShell.Window.LayerOverlay
+        LayerShell.Window.layer: fuwa.warming ? LayerShell.Window.LayerBackground
+                                 : fuwa.panelShown ? LayerShell.Window.LayerTop : LayerShell.Window.LayerOverlay
         LayerShell.Window.anchors: LayerShell.Window.AnchorTop | LayerShell.Window.AnchorBottom
                                    | LayerShell.Window.AnchorLeft | LayerShell.Window.AnchorRight
         LayerShell.Window.exclusionZone: fuwa.panelShown ? 0 : -1
         // Exclusive only until it has the keyboard; then on-demand, so a click on another window
         // takes the keyboard away and Fuwa closes.
         property bool grabbing: true
-        LayerShell.Window.keyboardInteractivity: fuwa.closing ? LayerShell.Window.KeyboardInteractivityNone
+        LayerShell.Window.keyboardInteractivity: fuwa.closing || fuwa.warming ? LayerShell.Window.KeyboardInteractivityNone
                                                  : grabbing ? LayerShell.Window.KeyboardInteractivityExclusive
                                                             : LayerShell.Window.KeyboardInteractivityOnDemand
-        LayerShell.Window.activateOnShow: true
+        LayerShell.Window.activateOnShow: !fuwa.warming
         onActiveChanged: {
             if (active) grabbing = false;
-            else if (visible && !grabbing) fuwa.close();
+            else if (visible && !grabbing && !fuwa.warming) fuwa.close();
         }
 
         Item {
@@ -628,7 +719,7 @@ Item {
             // would take it from everything below (the graph, the buttons, the results).
             HoverHandler {
                 onPointChanged: {
-                    if (fuwa.closing || graph.pressed) return;
+                    if (fuwa.closing || fuwa.warming || graph.pressed) return;
                     const y = point.position.y;
                     if (!fuwa.panelShown && y >= win.height - 2) fuwa.panelShown = true;
                     else if (fuwa.panelShown && y < win.height - 8) fuwa.panelShown = false;
@@ -660,12 +751,13 @@ Item {
                 fillMode: Image.PreserveAspectCrop
                 sourceSize.width: 1280
                 asynchronous: true
+                retainWhileLoading: true    // the old picture stays until the new one is there
                 visible: false
             }
             MultiEffect {
                 anchors.fill: parent
                 source: wallImg
-                visible: wallImg.status === Image.Ready
+                visible: wallImg.status === Image.Ready || (wallImg.status === Image.Loading && wallImg.implicitWidth > 0)
                 blurEnabled: true
                 blur: 0.2 + 0.8 * fuwa.shown
                 blurMax: 48
@@ -687,7 +779,11 @@ Item {
                 userName: kuser.fullName || kuser.loginName
                 userFace: kuser.faceIconUrl
                 speed: fuwa.speed
-                animateChanges: win.visible && !fuwa.closing
+                animateChanges: win.visible && !fuwa.closing && !fuwa.warming
+                onBuilt: {
+                    if (fuwa.warming) graph.drawIcons();       // the menu changed meanwhile: draw the new graph
+                    else if (!win.visible) warmTimer.restart();
+                }
                 opacity: fuwa.searching ? 0.9 : 1
                 onLaunchRequested: e => fuwa.launch(e)
                 onContextRequested: (e, x, y) => fuwa.appMenu(e, x, y)

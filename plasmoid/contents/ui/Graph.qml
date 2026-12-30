@@ -38,6 +38,7 @@ Item {
     signal emptyContextRequested(real x, real y)
     signal closeRequested()
     signal hubClicked()
+    signal built()                          // a new graph is there; its icons are not drawn yet
 
     // ---- world space: the layout is made for this size and scaled to the screen
     readonly property real worldW: 2560
@@ -92,6 +93,7 @@ Item {
     property int layoutSerial: 0
 
     function setModel(m): void {
+        if (keepGraph(m)) return;
         pendingModel = m;
         layoutSerial++;
         if (animateChanges && sim) updateFavourites(m);
@@ -104,6 +106,32 @@ Item {
                                      lwOpen: fmCatOpen.advanceWidth(c.name),
                                      w: c.apps.map(a => fmApp.advanceWidth(a.name)) }))
         });
+    }
+    // KDE's menu often reports a change that changes nothing Fuwa shows. The graph then stays as it is
+    // (drawn and ready) and only takes over the new entries, which know the new rows of the models.
+    property string builtKey: ""
+    function modelKey(m): string {
+        const part = e => [e.id, e.name, e.icon, e.desc, e.color || ""];
+        return JSON.stringify([m.cats.map(c => [c.name, c.icon, c.color, c.apps.map(part)]),
+                               m.favs.map(f => part(f).concat(f.catIdx))]);
+    }
+    function keepGraph(m): bool {
+        const key = modelKey(m);
+        if (!sim || key !== builtKey) return false;
+        layoutSerial++;                     // a layout still being worked out is for an older menu
+        sim.cats.forEach((c, i) => {
+            c.entry = m.cats[i];
+            const byId = {};
+            for (const a of m.cats[i].apps) byId[a.id] = a;
+            for (const p of c.apps) {
+                p.entry = byId[p.entry.id] || p.entry;
+                p.item.isNew = p.entry.isNew;
+            }
+        });
+        const favs = {};
+        for (const f of m.favs) favs[f.id] = f;
+        for (const n of sim.favs) n.entry = favs[n.entry.id] || n.entry;
+        return true;
     }
     FontMetrics { id: fmApp; font.family: g.fontFamily; font.pixelSize: 13 }
     FontMetrics { id: fmFav; font.family: g.fontFamily; font.pixelSize: 12 }
@@ -123,6 +151,7 @@ Item {
 
     function build(m, lay): void {
         const before = animateChanges && sim ? snapshot() : null;
+        builtKey = modelKey(m);
         cancelMorphs("item");
         stopDrawingIcons();
         iconsDrawn = false;
@@ -168,6 +197,7 @@ Item {
         applyHighlight();
         if (before) morphFrom(before);
         if (animateChanges) drawIconsSoon();
+        built();
     }
 
     // Favourites sit on a ring a third of the way from the centre to the categories, each in the
@@ -226,6 +256,7 @@ Item {
 
     function updateFavourites(m): void {
         const s = sim, byName = {}, old = {};
+        builtKey = "";                      // not what was built any more
         for (const c of s.cats) byName[c.entry.name] = c;
         for (const f of s.favs) old[f.entry.id] = f;
         const spots = favouriteSpots(m.favs, f => f.catIdx >= 0 ? byName[m.cats[f.catIdx].name] || null : null);
@@ -484,12 +515,17 @@ Item {
     }
 
     // ------------------------------------------------------------------ icons drawn once in advance
-    // The first time the renderer draws an icon costs more than later frames, and passing the icon
-    // threshold (1.5x) shows them all in one frame: the first zoom after a restart stuttered. So soon
-    // after Fuwa shows a new graph, each icon is drawn once unseen (opacity 0.004), 8 a frame.
+    // An app's icon is not seen in the overview, and its picture takes about 2 ms to load: all of them
+    // in one frame would hold up the first opening by a third of a second, and passing the icon
+    // threshold (1.5x) shows them all in one frame. So a picture is loaded when it is first needed, and
+    // each icon is drawn once unseen (opacity 0.004) in advance, two a frame: while Fuwa makes itself
+    // ready (warmUp in Fuwa.qml), or, if it is opened before that, soon after the opening.
     property bool iconsDrawn: false
     property var warmQueue: []
     property var warmBatch: []
+    property var warmLast: []               // the batch before: a frame may already be on its way when a
+                                            // batch is set, so each one stays for two
+    property bool drawingIcons: false
     onAnimateChangesChanged: {
         if (animateChanges) {
             drawIconsSoon();
@@ -502,32 +538,37 @@ Item {
     }
     function stopDrawingIcons(): void {
         warmDelay.stop();
-        warmTimer.stop();
-        for (const it of warmBatch) it.warm = false;
+        drawingIcons = false;
+        for (const it of warmLast.concat(warmBatch)) it.warm = false;
         warmBatch = [];
+        warmLast = [];
         warmQueue = [];
+    }
+    function drawIcons(): void {
+        warmQueue = sim.apps.map(p => p.item).filter(it => it && it.iconLevel < 1);
+        drawingIcons = true;
+        drawNextIcons();
+    }
+    function drawNextIcons(): void {
+        for (const it of warmLast) it.warm = false;
+        warmLast = warmBatch;
+        warmBatch = warmQueue.splice(0, 2);
+        for (const it of warmBatch) it.warm = true;
+        if (!warmBatch.length && !warmLast.length) {
+            drawingIcons = false;
+            iconsDrawn = true;
+        }
+        if (win) win.update();
+    }
+    Connections {
+        target: g.win
+        enabled: g.drawingIcons
+        function onFrameSwapped(): void { g.drawNextIcons(); }
     }
     Timer {
         id: warmDelay
         interval: 400                       // after the opening fade
-        onTriggered: {
-            g.warmQueue = g.sim.apps.map(p => p.item).filter(it => it && it.iconLevel < 1);
-            warmTimer.start();
-        }
-    }
-    Timer {
-        id: warmTimer
-        interval: 16; repeat: true
-        onTriggered: {
-            for (const it of g.warmBatch) it.warm = false;
-            g.warmBatch = g.warmQueue.splice(0, 8);
-            for (const it of g.warmBatch) it.warm = true;
-            if (g.warmBatch.length === 0) {
-                stop();
-                g.iconsDrawn = true;
-            }
-            if (g.win) g.win.update();
-        }
+        onTriggered: g.drawIcons()
     }
 
     // ------------------------------------------------------------------ the frame loop
@@ -1044,8 +1085,12 @@ Item {
             property bool showDesc: false
             property real descT: 0               // 0..1 while the description fades in
             property real fade: 1                // 0..1 while it comes or goes
-            property bool warm: false            // being drawn once unseen (see drawIconsSoon)
+            property bool warm: false            // being drawn once unseen (see drawIcons)
             readonly property real iconLevel: fav || big ? 1 : g.iconT
+            readonly property bool iconShown: iconLevel > 0.01 || warm
+            property bool iconLoaded: false      // from the first time it is needed
+            onIconShownChanged: if (iconShown) iconLoaded = true
+            Component.onCompleted: if (iconShown) iconLoaded = true
             // The icon's picture is always made at full size (twice 40 or 30, sharp when zoomed in) and
             // only scaled, so a change of size never reloads it. In the overview an app's icon covers
             // the room its neighbours leave (g.overviewIcon); it grows to full size when its category opens.
@@ -1089,12 +1134,12 @@ Item {
                 opacity: 0.9 * (1 - dot.iconLevel)
             }
             Kirigami.Icon {
-                visible: dot.iconLevel > 0.01 || dot.warm
+                visible: dot.iconShown
                 width: dot.iconFull * 2; height: width
                 x: -width / 2; y: -height / 2
                 scale: dot.iconSize / width
                 opacity: dot.iconLevel > 0.01 ? dot.iconLevel : 0.004
-                source: dot.icon
+                source: dot.iconLoaded ? dot.icon : ""
             }
             Text {
                 id: nameText

@@ -9,8 +9,13 @@ Kickoff itself stays installed and one right-click away.
 
 - Meta, Alt+F1 or a click on the launcher icon in the panel opens Fuwa on the screen the mouse pointer
   is on. The same again closes it.
-- Fuwa stays loaded in the background so it opens instantly. The graph layout is cached on disk and
-  recalculated only when apps are installed or removed.
+- Fuwa stays loaded in the background so it opens instantly. The graph is laid out again only when
+  something in the menu changed.
+- The first drawing is the slow one (icon pictures, letters, the graphics context), so it is not left to
+  the first opening: shortly after login, and after the menu changed, Fuwa draws itself once unseen
+  (fully transparent, below all windows, without mouse or keyboard) in small steps and hides again.
+  Opened before that is done, it opens at once and draws the app icons, which the overview does not
+  show, a few a frame afterwards.
 - With a panel on each screen there is a Fuwa in each. The one on Plasma's first screen loads at login,
   the others when they are first opened (about a second, once), so an unused one costs nothing.
 - The opening burst takes about 250 ms. Typing and clicking work immediately, also while it plays.
